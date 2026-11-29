@@ -333,6 +333,26 @@ EOF
     cat "$rerun_tree/home/.config/chezmoi/chezmoi.toml" >&2
     exit 1
   }
+  # End to end: `apply --add-profiles runtime-docker` on that record, then a plain `plan`
+  # uses the merged list and no longer prints the runtime-docker hint.
+  rerun_bs() {
+    env -u WSL_DISTRO_NAME -u XDG_CONFIG_HOME HOME="$rerun_tree/home" BREW_PREFIX="$rerun_tree/brew" \
+      OS_RELEASE_FILE="$FX/os-release/ubuntu-26.04" UNAME_M=x86_64 KERNEL_OSRELEASE_FILE="$FX/osrelease/plain" \
+      "$rerun_tree/bootstrap" "$@" 2>&1
+  }
+  [[ "$rerun_err" == *"$hint"* ]] || {
+    printf 'the record ["core"] must get the runtime-docker hint, got:\n%s\n' "$rerun_err" >&2
+    exit 1
+  }
+  add_err="$(rerun_bs apply --non-interactive --add-profiles runtime-docker)" || {
+    printf 'apply --add-profiles runtime-docker on a record failed:\n%s\n' "$add_err" >&2
+    exit 1
+  }
+  plan_out="$(rerun_bs plan)" || true
+  [[ "$plan_out" == *"profiles: core,runtime-docker; shell: zsh; mode: plan"* && "$plan_out" != *"$hint"* ]] || {
+    printf 'a plain plan after --add-profiles must use the merged list, got:\n%s\n' "$plan_out" >&2
+    exit 1
+  }
   rm -rf "$rerun_tree"
 
   # --- F3 (R20): verify names `mise install` as the remedy for missing runtimes. Every
