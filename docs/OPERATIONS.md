@@ -189,6 +189,9 @@ After `./bootstrap apply`:
 5. `./script/verify` is all green.
 6. `single container runtime` catches a `wslc` container: `/mnt/c/Program Files/WSL/wslc.exe run -d <image>`
    makes verify fail; remove the container and it passes again.
+7. `~/.docker/buildx/instances/dev` exists and is owned by you, not root
+   (`stat -c %U ~/.docker/buildx/instances/dev`): the first run built it through
+   `sudo -u <you> -g docker`, never as root.
 
 ### After the first apply: two steps you run yourself
 
