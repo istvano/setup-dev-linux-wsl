@@ -466,9 +466,16 @@ Status: accepted, 2026-11-29. Narrows spec sections 7.6 and 7.7 and amends ADR-0
    `k3d-shared-registry`, created with k3d) on `127.0.0.1:5000`, and a persistent buildx
    builder `dev`. Overrides: `SUBSTRATE_NETWORK`, `SUBSTRATE_NETWORK_SUBNET`,
    `SUBSTRATE_REGISTRY`, `SUBSTRATE_REGISTRY_HOST`, `SUBSTRATE_REGISTRY_PORT`,
-   `SUBSTRATE_BUILDER`. The registry exists only with the `kubernetes` profile. Apply
-   checks the subnet against `ip -4 route` (default routes skipped) and refuses an
-   overlap. It starts a stopped registry. It never deletes or recreates anything: drift
+   `SUBSTRATE_BUILDER`. Because bootstrap and verify call the script without them, an
+   override is kept in `${XDG_CONFIG_HOME:-~/.config}/setup-dev-linux-wsl/substrate.env`.
+   That file is parsed, never sourced: `NAME=value` lines (blank lines and `#` comments
+   allowed), only the six names, values matching `^[A-Za-z0-9._:/-]+$`, a later line
+   winning; it must be a regular file the operator owns that is not group- or
+   world-writable. Anything else fails closed with the line number. The environment
+   wins over the file, the file over the defaults. The registry exists only with the
+   `kubernetes` profile. Apply checks the subnet against `ip -4 route` (default routes
+   skipped) and refuses an overlap, printing the command that records another subnet
+   and the re-run. It starts a stopped registry. It never deletes or recreates anything: drift
    exits 1 and prints the fix command, with `--profiles <CSV>` appended. Modes: apply,
    `--dry-run`, `--status`, `--verify`, `--check`. Clusters and anything with data stay
    project-owned (ADR-010); a project's `k3d.yaml` points at the substrate (OPERATIONS,

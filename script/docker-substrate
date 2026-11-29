@@ -17,6 +17,10 @@
 #   docker-substrate --profiles CSV --verify  exit 1 when the substrate has drifted
 #                                             (--check is the same, for bootstrap plan)
 #
+# Names, subnet and ports can be overridden with SUBSTRATE_* variables, or recorded in
+# ${XDG_CONFIG_HOME:-~/.config}/setup-dev-linux-wsl/substrate.env so every later run
+# (bootstrap, verify) uses them too; see load_settings.
+#
 # Idempotent: every step checks for its object first. Drift (a network on another
 # subnet, a registry published off loopback) is reported with the command that fixes
 # it and exits 1; this script never removes or recreates anything itself.
@@ -42,6 +46,12 @@ REGISTRY_PORT="${SUBSTRATE_REGISTRY_PORT:-5000}"
 
 BUILDER="${SUBSTRATE_BUILDER:-dev}"
 
+# Optional settings the operator persists (the subnet-clash message says how), read by
+# load_settings. The caller's environment wins over the file, the file over the defaults.
+SETTINGS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/setup-dev-linux-wsl/substrate.env"
+SETTINGS_NAMES=(SUBSTRATE_NETWORK SUBSTRATE_NETWORK_SUBNET SUBSTRATE_REGISTRY SUBSTRATE_REGISTRY_HOST
+  SUBSTRATE_REGISTRY_PORT SUBSTRATE_BUILDER)
+
 MODE="apply"
 PROFILES=""
 REGISTRY_WANTED=1
@@ -65,6 +75,10 @@ Environment (all optional):
   SUBSTRATE_REGISTRY_HOST  registry bind address          (127.0.0.1)
   SUBSTRATE_REGISTRY_PORT  registry port                  (5000)
   SUBSTRATE_BUILDER        buildx builder name            (dev)
+
+Each can also be recorded, one NAME=value per line, in
+${XDG_CONFIG_HOME:-~/.config}/setup-dev-linux-wsl/substrate.env (a regular file you own,
+not group- or world-writable). The environment wins over the file.
 EOF
 }
 
@@ -98,6 +112,37 @@ parse_args() {
 }
 
 selected() { [[ ",$PROFILES," == *",$1,"* ]]; }
+
+# load_settings: apply SETTINGS_FILE when it exists. It is parsed, never sourced: one
+# NAME=value per line, blank lines and # comments allowed, NAME one of SETTINGS_NAMES,
+# the value letters, digits and . _ : / - only; a later line wins. A value is used only
+# when the caller's environment does not set that variable. The file must be a regular
+# file you own that no one else can write. Anything else stops here, naming the line.
+load_settings() {
+  local file="$SETTINGS_FILE" line name value setting known n=0 writable
+  [[ -e "$file" || -L "$file" ]] || return 0
+  [[ -f "$file" && ! -L "$file" ]] || die "$file is not a regular file; replace it with one, or remove it."
+  [[ -O "$file" ]] || die "$file is not owned by $(id -un); only you may own the substrate settings."
+  writable="$(find "$file" -prune \( -perm -020 -o -perm -002 \) -print)" ||
+    die "Cannot read the permissions of $file."
+  [[ -z "$writable" ]] || die "$file is group- or world-writable; run: chmod go-w $(printf %q "$file")"
+  [[ -r "$file" ]] || die "$file is not readable."
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    [[ ! "$line" =~ ^[[:space:]]*(#.*)?$ ]] || continue
+    [[ "$line" =~ ^([A-Z_]+)=([A-Za-z0-9._:/-]+)$ ]] ||
+      die "$file line $n: expected NAME=value, the value made of letters, digits and . _ : / - only."
+    name="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    known=0
+    for setting in "${SETTINGS_NAMES[@]}"; do
+      [[ "$name" != "$setting" ]] || known=1
+    done
+    ((known)) || die "$file line $n: unknown setting $name; the known ones are the SUBSTRATE_* variables in --help."
+    # NETWORK for SUBSTRATE_NETWORK, and so on: the script's own name for each setting.
+    [[ -n "${!name:-}" ]] || printf -v "${name#SUBSTRATE_}" '%s' "$value"
+  done <"$file"
+}
 
 # The command that re-runs this script with the same profiles, for fix hints.
 rerun() { printf './script/docker-substrate --profiles %s' "$PROFILES"; }
@@ -290,7 +335,9 @@ apply_network() {
   fi
   routes="$(ip -4 route show)" || die "ip -4 route show failed; cannot check $NETWORK_SUBNET for clashes."
   if route="$(clashing_route "$routes")"; then
-    die "$route overlaps $NETWORK_SUBNET. Pick another: SUBSTRATE_NETWORK_SUBNET=<cidr> $(rerun)"
+    die "$route overlaps $NETWORK_SUBNET. Pick a free subnet and record it, so every later run (bootstrap, verify) uses it too:
+  mkdir -p $(printf %q "${SETTINGS_FILE%/*}") && printf 'SUBSTRATE_NETWORK_SUBNET=%s\n' '<cidr>' >> $(printf %q "$SETTINGS_FILE")
+  $(rerun)"
   fi
   log "Creating network $NETWORK on $NETWORK_SUBNET"
   docker_cmd network create --subnet "$NETWORK_SUBNET" "$NETWORK"
@@ -439,6 +486,7 @@ main() {
     exit 0
   fi
   require_not_root
+  load_settings
   if [[ "$NETWORK_SUBNET" != */* ]] || ! cidr_overlap "$NETWORK_SUBNET" "$NETWORK_SUBNET"; then
     die "SUBSTRATE_NETWORK_SUBNET is not an IPv4 CIDR: $NETWORK_SUBNET"
   fi

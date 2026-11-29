@@ -23,6 +23,11 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 bin="$tmp/bin"
 mkdir -p "$bin"
+# The settings file lives under XDG_CONFIG_HOME: a temporary one, so the operator's own
+# file is never read. Only the (f2) cases write it.
+export XDG_CONFIG_HOME="$tmp/xdg"
+SETTINGS_DIR="$XDG_CONFIG_HOME/setup-dev-linux-wsl"
+SETTINGS="$SETTINGS_DIR/substrate.env"
 
 # docker: networks/<name> holds the subnet; containers/<name>/{running,hostip,port};
 # builders/<name> exists. -f/--format and --type are taken out before dispatch.
@@ -162,6 +167,20 @@ run() {
       FAKE_MEMBERS="$T_MEMBERS" FAKE_ROUTES="$T_ROUTES" "$SCRIPT" "$@" 2>&1
   )" || STATUS=$?
 }
+# run_with VAR=VALUE... [--] ARGS...: run, with extra variables in the script's environment.
+run_with() {
+  local -a vars=()
+  while [[ $# -gt 0 && "$1" == *=* ]]; do
+    vars+=("$1")
+    shift
+  done
+  [[ "${1:-}" != -- ]] || shift
+  STATUS=0
+  OUT="$(
+    env "${vars[@]}" PATH="$PATH_RUN" FAKE_LOG="$LOG" FAKE_STATE="$STATE" FAKE_GROUPS="$T_GROUPS" \
+      FAKE_MEMBERS="$T_MEMBERS" FAKE_ROUTES="$T_ROUTES" "$SCRIPT" "$@" 2>&1
+  )" || STATUS=$?
+}
 # add_container NAME HOSTIP RUNNING
 add_container() {
   mkdir -p "$STATE/containers/$1"
@@ -271,6 +290,10 @@ run --profiles "$PROF"
 [[ "$STATUS" -eq 1 && "$OUT" == *'overlaps 172.30.0.0/16'* && "$OUT" == *'SUBSTRATE_NETWORK_SUBNET='* ]] ||
   fail "(f) a clashing route should stop apply: $STATUS $OUT"
 refute_match 'network create' "$LOG"
+# The message says how to persist the choice: the two commands, exactly.
+[[ "$OUT" == *"  mkdir -p $SETTINGS_DIR && printf 'SUBSTRATE_NETWORK_SUBNET=%s\n' '<cidr>' >> $SETTINGS"* ]] ||
+  fail "(f) the clash message must print the persist command: $OUT"
+[[ "$OUT" == *"  ./script/docker-substrate --profiles $PROF"* ]] || fail "(f) the clash message must print the re-run: $OUT"
 # The override picks a free subnet.
 STATUS=0
 OUT="$(SUBSTRATE_NETWORK_SUBNET=172.31.0.0/16 PATH="$PATH_RUN" FAKE_LOG="$LOG" FAKE_STATE="$STATE" \
@@ -293,6 +316,73 @@ T_ROUTES="$BASE_ROUTES
 blackhole 172.30.9.0/24"
 run --profiles "$PROF"
 [[ "$STATUS" -eq 1 && "$OUT" == *'overlaps 172.30.0.0/16'* ]] || fail "(f) a blackhole route should clash: $OUT"
+
+# (f2) The settings file persists an override, so the later runs that pass no variable
+# (bootstrap, verify) keep using it. It is parsed, never sourced.
+mkdir -p "$SETTINGS_DIR"
+settings() { # settings LINE...: write the settings file, mode 0600
+  printf '%s\n' "$@" >"$SETTINGS"
+  chmod 600 "$SETTINGS"
+}
+# A value from the file is used; comments and blank lines are fine.
+fresh
+settings '# chosen after a VPN clash' '' 'SUBSTRATE_NETWORK_SUBNET=172.31.0.0/16'
+run --profiles "$PROF"
+[[ "$STATUS" -eq 0 && "$(cat "$STATE/networks/k3d-lan")" == 172.31.0.0/16 ]] || fail "(f2) the file's subnet: $STATUS $OUT"
+run --profiles "$PROF" --verify
+[[ "$STATUS" -eq 0 ]] || fail "(f2) --verify with no variable must use the file: $OUT"
+run --profiles "$PROF" --dry-run
+[[ "$OUT" == *'docker network create --subnet 172.31.0.0/16 k3d-lan'* ]] || fail "(f2) --dry-run must use the file: $OUT"
+# A later line wins, as appending with >> expects.
+settings 'SUBSTRATE_BUILDER=one' 'SUBSTRATE_BUILDER=two'
+run --profiles "$PROF" --dry-run
+[[ "$OUT" == *'docker buildx create --name two '* ]] || fail "(f2) the later line must win: $OUT"
+# The caller's environment wins over the file.
+fresh
+settings 'SUBSTRATE_NETWORK_SUBNET=172.31.0.0/16'
+run_with SUBSTRATE_NETWORK_SUBNET=172.29.0.0/16 -- --profiles "$PROF"
+[[ "$STATUS" -eq 0 && "$(cat "$STATE/networks/k3d-lan")" == 172.29.0.0/16 ]] || fail "(f2) env must win over the file: $STATUS $OUT"
+# A value from the file is validated like one from the environment.
+fresh
+settings 'SUBSTRATE_NETWORK_SUBNET=172.31.0.0'
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'not an IPv4 CIDR'* && ! -s "$LOG" ]] || fail "(f2) a bad subnet in the file: $STATUS $OUT"
+# Fail closed, naming the file and line, before any call: an unknown key, a bad value, a
+# line that is not NAME=value. A command substitution is never run.
+# shellcheck disable=SC2016 # the $(...) is the file's literal text, never expanded
+for bad in 'SUBSTRATE_COLOUR=blue' 'SUBSTRATE_NETWORK=k3d lan' 'SUBSTRATE_NETWORK=$(touch '"$tmp/pwned"')' \
+  'export SUBSTRATE_NETWORK=k3d-lan' 'SUBSTRATE_NETWORK=' ' SUBSTRATE_NETWORK=k3d-lan'; do
+  fresh
+  settings '# ok' 'SUBSTRATE_REGISTRY_PORT=5000' "$bad"
+  run --profiles "$PROF" --verify
+  [[ "$STATUS" -eq 1 && "$OUT" == *"$SETTINGS line 3"* && ! -s "$LOG" ]] ||
+    fail "(f2) '$bad' must fail closed naming line 3: $STATUS $OUT"
+done
+[[ ! -e "$tmp/pwned" ]] || fail "(f2) the settings file was sourced"
+# Fail closed on a group- or world-writable file and on a symlink.
+for mode in 620 602 660; do
+  fresh
+  settings 'SUBSTRATE_NETWORK_SUBNET=172.31.0.0/16'
+  chmod "$mode" "$SETTINGS"
+  run --profiles "$PROF" --status
+  [[ "$STATUS" -eq 1 && "$OUT" == *'group- or world-writable'* && ! -s "$LOG" ]] ||
+    fail "(f2) a mode $mode settings file must fail closed: $STATUS $OUT"
+done
+fresh
+settings 'SUBSTRATE_NETWORK_SUBNET=172.31.0.0/16'
+mv "$SETTINGS" "$tmp/real.env"
+ln -s "$tmp/real.env" "$SETTINGS"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'not a regular file'* && ! -s "$LOG" ]] || fail "(f2) a symlinked settings file: $STATUS $OUT"
+rm -f "$SETTINGS" "$tmp/real.env"
+mkdir "$SETTINGS"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'not a regular file'* ]] || fail "(f2) a directory as settings file: $STATUS $OUT"
+rmdir "$SETTINGS"
+# An absent file is fine (every case above and below runs without one).
+fresh
+run --profiles "$PROF"
+[[ "$STATUS" -eq 0 && "$(cat "$STATE/networks/k3d-lan")" == 172.30.0.0/16 ]] || fail "(f2) no settings file: $STATUS $OUT"
 
 # (g) Group pending: every docker and k3d call goes through sudo -u alice -g docker.
 fresh

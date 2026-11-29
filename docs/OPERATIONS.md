@@ -124,7 +124,27 @@ network on another subnet, a registry off loopback) it exits 1 and prints the co
 that fixes it; apply refuses a subnet that overlaps a route the machine already has.
 Names and ports can be overridden with `SUBSTRATE_NETWORK`, `SUBSTRATE_NETWORK_SUBNET`,
 `SUBSTRATE_REGISTRY`, `SUBSTRATE_REGISTRY_HOST`, `SUBSTRATE_REGISTRY_PORT` and
-`SUBSTRATE_BUILDER`. Before the docker group is active the script runs Docker as you
+`SUBSTRATE_BUILDER`.
+
+A variable lasts one run; bootstrap and verify call the script without it and would
+then report drift. To keep an override, record it in
+`${XDG_CONFIG_HOME:-~/.config}/setup-dev-linux-wsl/substrate.env`. When apply refuses
+the default subnet because a route overlaps it, it prints the two commands:
+
+```bash
+mkdir -p ~/.config/setup-dev-linux-wsl && printf 'SUBSTRATE_NETWORK_SUBNET=%s\n' '<cidr>' >> ~/.config/setup-dev-linux-wsl/substrate.env
+./script/docker-substrate --profiles <CSV>
+```
+
+The file is parsed, never sourced: one `NAME=value` per line, blank lines and `#`
+comments allowed, `NAME` one of the six `SUBSTRATE_*` names and the value only letters,
+digits and `. _ : / -`; a later line wins. It must be a regular file you own, not
+group- or world-writable (`chmod go-w` it if your umask made it so). Anything else
+stops the script, in every mode, naming the line. A variable set in the environment
+still wins over the file, and the file wins over the defaults; a subnet from the file
+is checked like one from the environment.
+
+Before the docker group is active the script runs Docker as you
 through `sudo -u <you> -g docker`. `./script/verify` never prompts: when sudo runs
 without a password it really checks Docker and the substrate through
 `sudo -n -u <you> -g docker`; when sudo would ask for one, "Docker usable" and
@@ -154,7 +174,11 @@ Existing machines: run `./bootstrap apply --add-profiles runtime-docker` once (o
 
 ### L3 acceptance (by hand)
 
-On a fresh `dev` distro, after `./bootstrap apply`:
+On a fresh `dev` distro, before the first `./bootstrap apply`:
+`ip -4 route | grep '^172\.30\.'` prints nothing. If it prints a route, record another
+subnet first (see "The container substrate" above).
+
+After `./bootstrap apply`:
 
 1. `docker run --rm hello-world` works from a new terminal (the handoff).
 2. `docker compose up` of a two-service example starts and the services talk.
