@@ -372,10 +372,53 @@ for text in 'docker network create --subnet 172.30.0.0/16 k3d-lan' 'k3d registry
 done
 
 # (l) Nothing is deleted automatically: the removal commands appear only inside messages.
-code="$tmp/code-lines"
-grep -nE 'network rm|buildx rm|registry delete|docker rm' "$SCRIPT" | grep -vE '^[0-9]+: *#' |
-  grep -vE '(^|[^a-z_])(log|warn|die|printf|echo) ' >"$code" || true
-refute_match 'network rm|buildx rm|registry delete|docker rm' "$code"
+# A removal is any way the script could reach docker or k3d (plain, through docker_cmd,
+# k3d_cmd or docker_group_run, or as "$DOCKER"/"$K3D") followed by an optional object
+# (network, container, buildx, image, volume, registry, system) and rm, rmi, delete,
+# remove or prune.
+REMOVAL='(docker|k3d|docker_cmd|k3d_cmd|docker_group_run|"?[$][{]?(DOCKER|K3D)[}]?"?)( +[a-z]+)? +(rm|rmi|delete|remove|prune)([ "]|$)'
+# removal_lines FILE: the numbered lines of FILE that remove something outside a comment
+# or a message.
+removal_lines() {
+  grep -nE "$REMOVAL" "$1" | grep -vE '^[0-9]+: *#' |
+    grep -vE '(^|[^a-z_])(log|warn|die|printf|echo) ' || true
+}
+# Self-check: every spelling is caught, a message line and a comment are not.
+bad="$tmp/removal-spellings"
+cat >"$bad" <<'BAD'
+  docker rm -f shared-registry
+  docker network rm k3d-lan
+  docker container rm shared-registry
+  docker buildx rm dev
+  docker image rm registry:2
+  docker rmi registry:2
+  docker volume rm cache
+  docker system prune -f
+  k3d registry delete shared-registry
+  docker_cmd rm -f "$name"
+  docker_cmd network rm "$NETWORK"
+  docker_cmd container rm "$name"
+  docker_cmd buildx rm "$BUILDER"
+  k3d_cmd registry delete "$REGISTRY"
+  "$DOCKER" rm x
+  "$DOCKER" network rm x
+  ${DOCKER} rmi x
+  $DOCKER volume rm x
+  "$K3D" registry delete x
+  docker_group_run "$DOCKER" image rm x
+BAD
+spellings="$(grep -c . "$bad")"
+caught="$(removal_lines "$bad" | grep -c . || true)"
+[[ "$caught" -eq "$spellings" ]] ||
+  fail "(l) the removal guard caught $caught of $spellings spellings: $(removal_lines "$bad")"
+cat >"$bad" <<'GOOD'
+      warn "  docker network rm $NETWORK && $(rerun)"
+        log "  k3d registry delete $REGISTRY"
+# docker_cmd rm is never run
+GOOD
+[[ -z "$(removal_lines "$bad")" ]] || fail "(l) the removal guard flags a message or comment: $(removal_lines "$bad")"
+# The script itself.
+[[ -z "$(removal_lines "$SCRIPT")" ]] || fail "(l) docker-substrate removes something: $(removal_lines "$SCRIPT")"
 
 # (m) cidr_overlap, from the script sourced without running it.
 overlap() { (
