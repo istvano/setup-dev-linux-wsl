@@ -104,6 +104,9 @@ if [[ ",$profiles," == *,runtime-docker,* ]]; then
     check "single container runtime" single_container_runtime
   fi
 fi
+if [[ ",$profiles," == *,ai-agents,* || ",$profiles," == *,dev,* ]]; then
+  check "agent policy" "$ROOT/script/agent-policy" --profiles "$profiles" --check
+fi
 check "Homebrew" "$ROOT/script/install-homebrew" --check
 check "Homebrew packages ($profiles, $shell_choice)" "$ROOT/script/packages" "${package_args[@]}" --check
 check "mise runtimes installed" mise_missing
@@ -117,6 +120,9 @@ if [[ "$target" == wsl ]]; then
 fi
 
 # Informational: never counted as a failure.
+if [[ "$target" == wsl ]]; then
+  windows_claude_policy_info
+fi
 login_shell="${LOGIN_SHELL_OVERRIDE:-$(getent passwd "$(id -un)" | cut -d: -f7 || true)}"
 log "Account login shell: ${login_shell:-unknown} (this repository never changes it)."
 

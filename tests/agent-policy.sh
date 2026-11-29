@@ -252,4 +252,31 @@ refute_match 'install -d' "$LOG"
 run --profiles core,dev,ai-agents --check
 [[ "$STATUS" -eq 0 ]] || fail "--check after repair must pass: $OUT"
 
+# --- verify and the Windows policy report.
+V="$ROOT/script/verify"
+# shellcheck disable=SC2016 # literal text of verify, not an expansion
+assert_match 'check "agent policy" "\$ROOT/script/agent-policy" --profiles "\$profiles" --check' "$V"
+assert_match 'ai-agents' "$V"
+assert_match 'windows_claude_policy_info' "$V"
+assert_match '^python3 +# ' "$ROOT/apt/base.list"
+wp="$(mktemp -d)"
+printf '{"wslInheritsWindowsSettings": true}\n' >"$wp/true.json"
+printf '{"wslInheritsWindowsSettings": false}\n' >"$wp/false.json"
+printf '{"allowManagedMcpServersOnly": true}\n' >"$wp/absent.json"
+wpi() { ( # wpi FILE: run windows_claude_policy_info against FILE
+  export WINDOWS_CLAUDE_POLICY="$1"
+  # shellcheck source=script/lib/common.sh
+  source "$ROOT/script/lib/common.sh"
+  windows_claude_policy_info 2>&1
+); }
+in_place='Windows Claude Code policy: in place; Claude Code in this distro follows it.'
+not_found='Windows Claude Code policy: not found; Claude Code in this distro uses /etc/claude-code, which root here can change. Run setup-dev-win'"'"'s dotfiles stage.'
+out="$(wpi "$wp/true.json")" || fail "windows_claude_policy_info must return 0 (true)"
+[[ "$out" == *"$in_place"* ]] || fail "true fixture: $out"
+for f in false absent missing; do
+  out="$(wpi "$wp/$f.json")" || fail "windows_claude_policy_info must return 0 ($f)"
+  [[ "$out" == *"$not_found"* ]] || fail "$f fixture: $out"
+done
+rm -rf "$wp"
+
 echo 'agent-policy: OK'
