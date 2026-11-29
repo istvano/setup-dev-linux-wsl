@@ -125,8 +125,14 @@ that fixes it; apply refuses a subnet that overlaps a route the machine already 
 Names and ports can be overridden with `SUBSTRATE_NETWORK`, `SUBSTRATE_NETWORK_SUBNET`,
 `SUBSTRATE_REGISTRY`, `SUBSTRATE_REGISTRY_HOST`, `SUBSTRATE_REGISTRY_PORT` and
 `SUBSTRATE_BUILDER`. Before the docker group is active the script runs Docker as you
-through `sudo -u <you> -g docker`; `./script/verify` never prompts and reports
-`not checked: needs sudo (run verify from a new session)` instead.
+through `sudo -u <you> -g docker`. `./script/verify` never prompts: when sudo runs
+without a password it really checks Docker and the substrate through
+`sudo -n -u <you> -g docker`; when sudo would ask for one, "Docker usable" and
+"container substrate" pass with `not checked: needs sudo (run verify from a new
+session)` indented under their `[OK]` line. Any `not checked:` or `note:` line of a
+passing check is shown that way, such as docker-setup's
+`note: iptables not checked: sudo needs a password (run 'sudo -v' first)`; the rest
+of a pass's output is hidden.
 
 Clusters are project-owned. Keep a `k3d.yaml` in the project repository and point it at
 the substrate, binding cluster ports to loopback (`127.0.0.1:8080:80`):

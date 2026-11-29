@@ -461,6 +461,29 @@ assert_match 'runtime-docker' "$V"
 # shellcheck disable=SC2016 # literal text of verify, not an expansion
 assert_match '\[\[ "\$target" == wsl \]\]' "$V"
 
+# verify's check(): a pass hides the command's output, except the `not checked:` and
+# `note:` lines, which are shown indented under the [OK] line so a check that was not
+# made never reads as plain green.
+check_fn="$(sed -n '/^check() {/,/^}/p' "$V")"
+[[ -n "$check_fn" ]] || fail "verify has no check() function"
+vcheck() { ( # vcheck LABEL COMMAND...: run verify's check() and print what it shows
+  # shellcheck source=script/lib/common.sh
+  source "$ROOT/script/lib/common.sh"
+  # shellcheck disable=SC2034 # read by the eval-ed check()
+  failures=0
+  eval "$check_fn"
+  check "$@" 2>&1
+); }
+out="$(vcheck "Docker usable" printf 'pending; next session\nnot checked: needs sudo (run verify from a new session)\n')"
+[[ "$out" == *"[OK]"*"Docker usable"$'\n'"    not checked: needs sudo (run verify from a new session)" ]] ||
+  fail "check() must show a passing check's not-checked line under [OK]: $out"
+[[ "$out" != *"pending; next session"* ]] || fail "check() must hide other output of a passing check: $out"
+out="$(vcheck "Docker Engine" printf "note: iptables not checked: sudo needs a password (run 'sudo -v' first)\n")"
+[[ "$out" == *$'\n'"    note: iptables not checked: sudo needs a password (run 'sudo -v' first)" ]] ||
+  fail "check() must show a passing check's note line: $out"
+out="$(vcheck "uv" printf 'uv 0.9.0\n')"
+[[ "$(grep -c . <<<"$out")" -eq 1 && "$out" == *"[OK]"*"uv" ]] || fail "check() must show only [OK] for plain output: $out"
+
 # --- single_container_runtime and docker_usable, from common.sh.
 mkdir -p "$tmp/scr"
 # A fake docker whose `context show` answers $FAKE_CONTEXT (default: default).

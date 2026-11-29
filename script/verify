@@ -53,12 +53,15 @@ failures=0
 # verify never prompts: any sudo it reaches through docker_group_run runs with -n.
 export DOCKER_GROUP_NONINTERACTIVE=1
 
-# check LABEL COMMAND...: pass or fail on exit status; output shown only on failure.
+# check LABEL COMMAND...: pass or fail on exit status. A failure shows all the output; a
+# pass shows only the lines that start with `not checked:` or `note:`, indented under the
+# [OK] line, so a check that could not be made never reads as plainly green.
 check() {
   local label="$1" out
   shift
   if out="$("$@" 2>&1)"; then
     success "$label"
+    grep -E '^(not checked|note):' <<<"$out" | sed 's/^/    /' || true
   else
     warn "FAIL: $label"
     [[ -z "$out" ]] || printf '%s\n' "$out" | sed 's/^/    /' >&2

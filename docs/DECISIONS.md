@@ -458,8 +458,8 @@ Status: accepted, 2026-11-29. Narrows spec sections 7.6 and 7.7 and amends ADR-0
    running kernel. `script/docker-setup` detects the active alternative and, when it is
    the other one, stops with the exact `update-alternatives --set` command; it never switches
    it. `--check` prints `note: iptables not checked: sudo needs a password (run 'sudo -v'
-   first)` rather than reporting drift when sudo would prompt. A `tcp://` daemon
-   listener is refused.
+   first)` rather than reporting drift when sudo would prompt; `./script/verify` shows
+   that note under the check's `[OK]` line. A `tcp://` daemon listener is refused.
 6. **The container substrate** (`script/docker-substrate`, run by bootstrap after
    chezmoi) is setup-dev-mac's ADR-037 without the VM, stateless objects only: network
    `k3d-lan` on `172.30.0.0/16`, registry `shared-registry` (container
@@ -476,9 +476,13 @@ Status: accepted, 2026-11-29. Narrows spec sections 7.6 and 7.7 and amends ADR-0
 7. **First run before the docker group is active.** Group membership applies to new
    sessions, and Ubuntu 26.04 has neither `sg` nor `newgrp`. Until then the substrate
    runs Docker as the operator through `sudo -u <self> -g docker --`, never as root.
-   `./script/verify` exports `DOCKER_GROUP_NONINTERACTIVE=1` so it never prompts:
-   "container substrate" then reports `not checked: needs sudo (run verify from a new
-   session)`. The group message names a new tab or `wsl --terminate <distro>`.
+   `./script/verify` exports `DOCKER_GROUP_NONINTERACTIVE=1` so it never prompts. When
+   sudo runs without a password, verify really checks "Docker usable" and "container
+   substrate" through `sudo -n -u <self> -g docker`. When sudo would ask for one, each
+   passes with `not checked: needs sudo (run verify from a new session)` shown indented
+   under its `[OK]` line. A passing check shows every output line that starts with
+   `not checked:` or `note:` that way (docker-setup's iptables note too) and hides the
+   rest. The group message names a new tab or `wsl --terminate <distro>`.
 
 Rejected: Docker Desktop (a second endpoint, Windows-side state, licensing); a loopback
 `daemon.json` (breaks inter-container and Windows access for no exposure the NAT does
