@@ -35,6 +35,10 @@ with its default profiles) ends with a working rootful dockerd, the operator abl
 - **`/etc/wsl.conf` is not touched** (operator decision: keep the Windows PATH). No
   `appendWindowsPath=false`, no `code`/`explorer` wrappers, no automount options. The file
   stays owned by setup-dev-win's cloud-init (`[boot] systemd=true`, `[user] default`).
+- **Docker only inside WSL** (operator decision, 2026-11-29). No Docker Desktop and no
+  Docker on the Windows side: dockerd runs in the distro, and Windows reaches published
+  ports through WSL's localhost forwarding. verify fails when Docker Desktop's integration
+  is found in the distro (Design §1, "One runtime").
 - GPU in WSL (L4), agent policy (L5), `update-report`/`test-install` (L6).
 - Rootless Docker.
 
