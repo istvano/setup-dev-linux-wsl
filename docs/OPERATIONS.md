@@ -45,29 +45,37 @@ refuses a list without it before any step.
 `apply` runs, in order: apt base packages, the removal of `docker.io` and
 `podman-docker` (only with `runtime-docker`), signed vendor apt repositories and their
 packages, the rest of the Docker setup (only with `runtime-docker`), Homebrew (a pinned
-clone, never a downloaded script), the profile packages, chezmoi, then `script/verify`.
+clone, never a downloaded script), the profile packages, chezmoi, the container substrate
+(only with `runtime-docker`), then `script/verify`.
 
 ### Vendor apt profiles and Docker
 
-Opt in with `--profiles`, for example
+`runtime-docker` is a default profile on both targets (ADR-018). Opt in to the others
+with `--profiles`, for example
 `./bootstrap apply --target linux --profiles core,dev,runtime-docker,ai-agents`.
 
 | Profile | Gives you | Targets |
 |---|---|---|
-| `runtime-docker` | Docker Engine, buildx and compose | linux only |
+| `runtime-docker` | Docker Engine, buildx and compose, the container substrate | linux, wsl |
 | `gpu-nvidia` | NVIDIA Container Toolkit | linux only |
 | `ai-agents` | Claude Code (`claude-code`) | linux, wsl |
 | `cloud-gcp` | `google-cloud-cli` | linux, wsl |
 | `cloud-azure` | `azure-cli` and kubelogin | linux, wsl |
 
-`runtime-docker` and `gpu-nvidia` are refused on `--target wsl` until the WSL milestone.
+`gpu-nvidia` is refused on `--target wsl` until milestone L4.
 
-Docker on the linux target, and what to know before using it:
+Docker, and what to know before using it:
 
 - You are added to the `docker` group, which is root-equivalent: anyone in it can mount
-  the host filesystem into a container. It takes effect at your next login; until then
-  `docker` needs `sudo`.
-- Published ports are reachable from the network (operator decision, ADR-016). UFW does
+  the host filesystem into a container. It takes effect in a new session; until then
+  `docker` needs `sudo`. On WSL open a new terminal tab, and if `docker` still says
+  permission denied run `wsl --terminate <distro>` from Windows and reopen the distro.
+- On WSL, containers stay off the LAN because WSL uses NAT with `localhostForwarding`;
+  Windows reaches a published port at `localhost:<port>`. There is no loopback-only
+  `daemon.json` (ADR-018). Docker lives only inside the distro: no Docker Desktop, and
+  `./script/verify` fails on a second endpoint (`/mnt/wsl/docker-desktop`, a non-default
+  `DOCKER_HOST` or docker context, running `wslc.exe` containers).
+- On the linux target published ports are reachable from the network (operator decision, ADR-016). UFW does
   not filter them, because Docker writes its own iptables rules. Bind a port to
   `127.0.0.1` in the project's compose file (`127.0.0.1:8080:80`) when it must stay
   local.
@@ -98,6 +106,57 @@ configures that URI with a different `Signed-By` (typically a vendor's own `.lis
 `.sources`). Nothing was written. Remove or rename the file it names, then re-run; the
 script never deletes files it did not write. To update a vendor package use
 `sudo apt-get update && sudo apt-get upgrade`; the repositories are unpinned (ADR-011).
+
+### The container substrate
+
+`./bootstrap apply` builds it after chezmoi: network `k3d-lan` (172.30.0.0/16), registry
+`shared-registry` (container `k3d-shared-registry`) on `127.0.0.1:5000` (only with the
+`kubernetes` profile) and the buildx builder `dev`. All stateless; nothing with data
+belongs here. Inspect or re-check it at any time:
+
+```bash
+./script/docker-substrate --profiles core,kubernetes,runtime-docker --status
+./script/docker-substrate --profiles core,kubernetes,runtime-docker --verify
+```
+
+`--dry-run` prints what apply would run. The script never deletes anything: on drift (a
+network on another subnet, a registry off loopback) it exits 1 and prints the command
+that fixes it; apply refuses a subnet that overlaps a route the machine already has.
+Names and ports can be overridden with `SUBSTRATE_NETWORK`, `SUBSTRATE_NETWORK_SUBNET`,
+`SUBSTRATE_REGISTRY`, `SUBSTRATE_REGISTRY_HOST`, `SUBSTRATE_REGISTRY_PORT` and
+`SUBSTRATE_BUILDER`. Before the docker group is active the script runs Docker as you
+through `sudo -u <you> -g docker`; `./script/verify` never prompts and reports
+`not checked: needs sudo (run verify from a new session)` instead.
+
+Clusters are project-owned. Keep a `k3d.yaml` in the project repository and point it at
+the substrate, binding cluster ports to loopback (`127.0.0.1:8080:80`):
+
+```yaml
+network: k3d-lan
+registries:
+  use:
+    - k3d-shared-registry:5000
+```
+
+As on the Mac, pin the k3s image to the production minor version and set non-default
+`--cluster-cidr` and `--service-cidr` before creation (CIDRs cannot change on a running
+cluster); check for VPN collisions with `ip -4 route` first.
+
+Existing machines: run `./bootstrap apply --add-profiles runtime-docker` once (on the
+`dev` distro). To see whether the profile is already recorded:
+`chezmoi data | grep -A8 profiles`.
+
+### L3 acceptance (by hand)
+
+On a fresh `dev` distro, after `./bootstrap apply`:
+
+1. `docker run --rm hello-world` works from a new terminal (the handoff).
+2. `docker compose up` of a two-service example starts and the services talk.
+3. Windows reaches a published port at `localhost:<port>`.
+4. A k3d cluster created from a `k3d.yaml` using `k3d-lan` and `shared-registry` comes up.
+5. `./script/verify` is all green.
+6. `single container runtime` catches a `wslc` container: `/mnt/c/Program Files/WSL/wslc.exe run -d <image>`
+   makes verify fail; remove the container and it passes again.
 
 ### After the first apply: two steps you run yourself
 

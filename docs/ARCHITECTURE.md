@@ -21,7 +21,8 @@ machine or VM (`--target linux`). Nothing else is supported.
 `./bootstrap plan|apply` runs the guards (bash 5, not root, x86_64, Ubuntu 26.04,
 target, profiles including `core`) before any step, then `script/apt-base`,
 `script/docker-setup --remove-conflicts` (runtime-docker only), `script/apt-vendor`,
-`script/docker-setup` (runtime-docker only), `script/install-homebrew`, `script/packages`, chezmoi and `script/verify`. On a first
+`script/docker-setup` (runtime-docker only), `script/install-homebrew`, `script/packages`, chezmoi,
+`script/docker-substrate` (runtime-docker only, ADR-018) and `script/verify`. On a first
 run chezmoi is run as `chezmoi init --source <repo>/chezmoi` with
 `--promptMultichoice`, `--promptChoice` and `--promptString` (keyed by prompt text)
 so its data matches what packages installed. Once `~/.config/chezmoi/chezmoi.toml`
@@ -42,16 +43,19 @@ apply (ADR-015).
 
 ## Profiles
 
-Default: core, dev, security, kubernetes, backup. Opt-in: productivity-extra,
-security-scan, cloud, cloud-aws, cloud-azure, cloud-gcp, docs, runtime-docker,
+Default: core, dev, security, kubernetes, backup, runtime-docker (ADR-018). Opt-in: productivity-extra,
+security-scan, cloud, cloud-aws, cloud-azure, cloud-gcp, docs,
 ai-agents, gpu-nvidia (ADR-010). Each is a `profiles/<name>.Brewfile` fragment of
 formulae only. `gcloud`, `azure-cli`, Docker Engine, Claude Code and the NVIDIA
 Container Toolkit come from signed vendor apt repositories (`apt/vendor.list`,
 `script/apt-vendor`), so the fragments of runtime-docker, ai-agents, cloud-gcp and
 gpu-nvidia are empty, except that runtime-docker carries one formula, `skopeo` (a
-daemonless registry client). runtime-docker and gpu-nvidia are refused on `--target wsl`
-until the WSL integration milestone. On the linux target Docker's published ports are
-reachable from the network by operator decision (ADR-016). Tools and
+daemonless registry client). gpu-nvidia is refused on `--target wsl` until milestone L4.
+runtime-docker works on both targets (ADR-018): Docker Engine lives only inside the
+distro, and `script/docker-substrate` adds the shared network `k3d-lan`, a loopback
+registry and a builder, all stateless; clusters stay project-owned. On the linux target
+Docker's published ports are reachable from the network by operator decision (ADR-016);
+on WSL the NAT keeps them off the LAN and Windows reaches them on localhost. Tools and
 approaches that were considered and refused are recorded in [DROPPED.md](DROPPED.md).
 
 ## Execution boundaries
