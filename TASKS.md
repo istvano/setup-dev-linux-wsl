@@ -7,16 +7,13 @@ phasing (section 9).
 
 ## Milestone 2
 
-- [ ] L3: WSL integration, Docker Engine, the container substrate and exposure
-      checks. Done when `docker compose` works and nothing listens beyond loopback.
-      The change that sets `appendWindowsPath=false` must ship the `~/.local/bin/code`
-      wrapper (VS Code's WSL launcher) in the same patch: the gitconfig difftool and
-      mergetool and the editor fallback find `code` through the Windows PATH today, and
-      would silently stop working. (The nvim clipboard bridge, ADR-015, already prefers
-      absolute /mnt/c/Windows/System32 paths, so it is not affected.)
-- [ ] Docker inside WSL (the `runtime-docker` profile is refused on `--target wsl`),
-      with the loopback-only `daemon.json` that target will want. The vendor apt
-      machinery, the Docker packages and the linux-target setup are done (ADR-016).
+- [ ] L3 acceptance, by hand on a fresh `dev` distro (ADR-018; the code is done and
+      tested with fakes only). Checklist in docs/OPERATIONS.md, "L3 acceptance":
+      Docker through the bootstrap handoff, `docker compose up` of a two-service
+      example, Windows reaches a published port at `localhost:<port>`, a k3d cluster
+      from a `k3d.yaml` using `k3d-lan` and `shared-registry`, `./script/verify` all
+      green. Also confirm `single_container_runtime` reports a running `wslc` container:
+      start one with `wslc.exe run -d ...`, check verify fails, remove it.
 
 ## Milestone 3
 

@@ -226,3 +226,133 @@ chezmoi_data() {
   command_exists chezmoi || return 1
   chezmoi execute-template "{{ $1 }}"
 }
+
+# --- The docker group ----------------------------------------------------------------
+# script/docker-setup adds the operator to the docker group, but a running process keeps
+# the groups it started with, so the first bootstrap cannot use the membership it just
+# granted. These two helpers bridge that first session.
+
+# docker_group_state [USER]: print "active" when this process already has the docker
+# group, "pending" when USER (default: the current user) is a member but this process
+# predates it, "absent" otherwise. Always returns 0.
+docker_group_state() {
+  local user="${1:-}" members
+  [[ -n "$user" ]] || user="$(id -un)"
+  if [[ " $(id -nG 2>/dev/null || true) " == *" docker "* ]]; then
+    printf 'active\n'
+    return 0
+  fi
+  members="$(getent group docker 2>/dev/null | cut -d: -f4 || true)"
+  if [[ ",$members," == *",$user,"* ]]; then
+    printf 'pending\n'
+  else
+    printf 'absent\n'
+  fi
+  return 0
+}
+
+# docker_group_run CMD [ARG...]: run CMD with the docker group. "active" runs it as is;
+# "pending" runs it as `sudo -u <self> -g docker -- CMD...`, adding -n when
+# DOCKER_GROUP_NONINTERACTIVE=1 so it fails rather than prompts; "absent" refuses.
+# Pass CMD as an absolute path when it comes from Homebrew (resolve it with
+# `command -v`): sudo searches its own secure_path, which has no Homebrew.
+#
+# Why not sg or newgrp: Ubuntu 26.04 ships neither (its login package comes from
+# util-linux; probe of 2026-11-29). `sudo -u <self> -g <group>` works on its sudo-rs
+# 0.2.13 (`id` showed the group as primary) and keeps the operator's HOME, which matters
+# because buildx records builders under ~/.docker/buildx. `sudo docker` would run as root
+# and record the builder in root's home, so it is never used.
+docker_group_run() {
+  local user state
+  user="$(id -un)"
+  state="$(docker_group_state "$user")"
+  case "$state" in
+    active) "$@" ;;
+    pending)
+      if [[ "${DOCKER_GROUP_NONINTERACTIVE:-0}" == "1" ]]; then
+        sudo -n -u "$user" -g docker -- "$@"
+      else
+        sudo -u "$user" -g docker -- "$@"
+      fi
+      ;;
+    *)
+      printf '%s is not in the docker group; run ./bootstrap apply.\n' "$user" >&2
+      return 1
+      ;;
+  esac
+}
+
+# docker_usable: the CLI can reach the daemon and has compose and buildx, as the invoking
+# user. Runs through docker_group_run with DOCKER_GROUP_NONINTERACTIVE=1, so a group that
+# is only pending is still exercised. When sudo refuses to run without a password the
+# check is reported as not made rather than failed: a verify run from a new session has
+# the group active and needs no sudo at all.
+docker_usable() {
+  local docker_bin state sub words
+  docker_bin="$(command -v docker)" || {
+    printf 'docker is not installed.\n' >&2
+    return 1
+  }
+  state="$(docker_group_state)"
+  [[ "$state" != pending ]] || printf 'docker group membership is pending; it takes effect in the next session.\n'
+  # IFS is newline and tab here, so each subcommand is spelled as its own words.
+  for sub in "info" "compose version" "buildx version"; do
+    IFS=" " read -r -a words <<<"$sub"
+    if ! DOCKER_GROUP_NONINTERACTIVE=1 docker_group_run "$docker_bin" "${words[@]}" >/dev/null 2>&1; then
+      if [[ "$state" == pending ]] && ! sudo -n true 2>/dev/null; then
+        printf 'not checked: needs sudo (run verify from a new session)\n'
+        return 0
+      fi
+      # shellcheck disable=SC2016 # backticks are literal text
+      printf '`docker %s` failed for %s.\n' "$sub" "$(id -un)" >&2
+      return 1
+    fi
+  done
+}
+
+# single_container_runtime: on WSL, exactly one container runtime may be in play. Docker
+# Desktop's WSL integration, a remote DOCKER_HOST, a non-default docker context or running
+# WSL-native (wslc) containers each make `docker` and the substrate describe only one of
+# two runtimes. wslc ships with WSL 3, so its presence is normal; only running containers
+# count, and a timeout or error from it is logged, not failed.
+single_container_runtime() {
+  local marker="${DOCKER_DESKTOP_MARKER:-/mnt/wsl/docker-desktop}"
+  local wslc="${WSLC_EXE:-/mnt/c/Program Files/WSL/wslc.exe}"
+  local problems=() ctx running rc=0
+  [[ ! -e "$marker" ]] || problems+=("Docker Desktop's WSL integration ($marker exists)")
+  if [[ -n "${DOCKER_HOST:-}" && "$DOCKER_HOST" != unix:///var/run/docker.sock ]]; then
+    problems+=("DOCKER_HOST=$DOCKER_HOST")
+  fi
+  if command -v docker >/dev/null 2>&1; then
+    ctx="$(docker context show 2>/dev/null || true)"
+    [[ -z "$ctx" || "$ctx" == default ]] || problems+=("docker context '$ctx'")
+  fi
+  if [[ -x "$wslc" ]]; then
+    running="$(timeout 15 "$wslc" list --quiet 2>/dev/null)" || rc=$?
+    if ((rc != 0)); then
+      printf 'wslc.exe list did not answer (status %s); WSL containers not checked.\n' "$rc"
+    elif [[ -n "${running//[[:space:]]/}" ]]; then
+      problems+=("running wslc containers (see \`wslc.exe list\`; stop them with \`wslc.exe stop\`)")
+    fi
+  else
+    printf 'wslc.exe not found or not executable at %s; WSL containers not checked.\n' "$wslc"
+  fi
+  ((${#problems[@]} == 0)) && return 0
+  printf 'a second container runtime is in play:\n'
+  printf '  - %s\n' "${problems[@]}"
+  # shellcheck disable=SC2016 # backticks are literal text
+  printf 'Two runtimes make `docker` and the substrate report only one of them; use one.\n'
+  return 1
+}
+
+# docker_substrate_verify SCRIPT PROFILES: run `SCRIPT --profiles PROFILES --verify`, but
+# report "not checked" and pass when the docker group is only pending and sudo would need
+# a password (the same rule as docker_usable); verify never prompts.
+docker_substrate_verify() {
+  local script="$1" profiles="$2"
+  if [[ "$(docker_group_state)" == pending ]] && ! sudo -n true 2>/dev/null; then
+    printf 'not checked: needs sudo (run verify from a new session)\n'
+    return 0
+  fi
+  DOCKER_GROUP_NONINTERACTIVE=1 "$script" --profiles "$profiles" --verify
+}

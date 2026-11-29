@@ -72,13 +72,14 @@ refuse "--non-interactive with only a name" "--git-name and --git-email" \
   plan --non-interactive --git-name T
 refuse "option swallowed as a value" "requires a value" plan --profiles --shell fish
 
-# runtime-docker and gpu-nvidia are linux-target only for now: refused on --target wsl
+# gpu-nvidia is linux-target only for now: refused on --target wsl
 # with the milestone message, by the guards, before any step is printed or run.
 bs_wsl() {
   env -u XDG_CONFIG_HOME HOME="$HOME_T" WSL_DISTRO_NAME=test OS_RELEASE_FILE="$FX/os-release/ubuntu-26.04" UNAME_M=x86_64 \
     KERNEL_OSRELEASE_FILE="$FX/osrelease/wsl" "$B" "$@"
 }
-for prof in runtime-docker gpu-nvidia; do
+prof=gpu-nvidia
+{
   for mode in plan apply; do
     rc=0
     out="$(bs_wsl "$mode" --target wsl --profiles "core,$prof" 2>&1)" || rc=$?
@@ -86,7 +87,7 @@ for prof in runtime-docker gpu-nvidia; do
       printf '%s --profiles core,%s on wsl must fail\n' "$mode" "$prof" >&2
       exit 1
     }
-    [[ "$out" == *"$prof is for --target linux for now; Docker and GPU inside WSL arrive with the WSL integration milestone (TASKS.md)."* ]] || {
+    [[ "$out" == *"$prof is for --target linux for now; GPU inside WSL arrives with milestone L4 (TASKS.md)."* ]] || {
       printf 'wrong refusal for %s on wsl: %s\n' "$prof" "$out" >&2
       exit 1
     }
@@ -95,9 +96,9 @@ for prof in runtime-docker gpu-nvidia; do
       exit 1
     }
   done
-done
-# The other new profiles are accepted on wsl: the refusal there is only for those two.
-for prof in ai-agents cloud-gcp cloud-azure; do
+}
+# The other profiles are accepted on wsl: the refusal there is only for gpu-nvidia.
+for prof in runtime-docker ai-agents cloud-gcp cloud-azure; do
   out="$(bs_wsl plan --target wsl --profiles "core,$prof" 2>&1 || true)"
   [[ "$out" != *"is for --target linux"* ]] || {
     printf '%s must not be refused on wsl\n' "$prof" >&2
@@ -155,6 +156,118 @@ if command -v chezmoi >/dev/null 2>&1; then
   mv "$cfg.orig" "$cfg"
   rm -f "$cfg.tmp"
 
+  # --- --add-profiles: a machine set up before runtime-docker joined the defaults gains
+  # it without editing the record by hand. A second HOME holds an older-style record.
+  add_home="$(mktemp -d "$HOME_T/add.XXXXXX")"
+  env -u XDG_CONFIG_HOME HOME="$add_home" chezmoi init --source "$ROOT/chezmoi" --promptDefaults \
+    --promptString 'Git user.name=Rec,Git user.email=rec@example.invalid' >/dev/null 2>&1
+  add_cfg="$add_home/.config/chezmoi/chezmoi.toml"
+  sed -i.tmp 's/^profiles = .*/profiles = ["core", "dev", "security", "kubernetes", "backup"]/' "$add_cfg"
+  rm -f "$add_cfg.tmp"
+  add_bs() {
+    local fixture="$1"
+    shift
+    env -u WSL_DISTRO_NAME -u XDG_CONFIG_HOME HOME="$add_home" OS_RELEASE_FILE="$FX/os-release/ubuntu-26.04" \
+      UNAME_M=x86_64 KERNEL_OSRELEASE_FILE="$FX/osrelease/$fixture" "$B" "$@"
+  }
+  cp "$add_cfg" "$add_cfg.before"
+  # (a) plan states what it would record and writes nothing.
+  add_out="$(add_bs plain plan --add-profiles runtime-docker 2>&1 || true)"
+  [[ "$add_out" == *"Would record profiles: core,dev,security,kubernetes,backup,runtime-docker"* ]] || {
+    printf 'plan --add-profiles must say what it would record, got: %s\n' "$add_out" >&2
+    exit 1
+  }
+  cmp -s "$add_cfg" "$add_cfg.before" || {
+    echo "plan --add-profiles must not change the recorded config" >&2
+    exit 1
+  }
+  # A record without runtime-docker gets one hint line, unless --add-profiles adds it.
+  hint="This machine's recorded profiles do not include runtime-docker (a default since ADR-018). To add Docker: ./bootstrap apply --add-profiles runtime-docker"
+  [[ "$add_out" != *"$hint"* ]] || {
+    printf 'adding runtime-docker must not print the runtime-docker hint, got: %s\n' "$add_out" >&2
+    exit 1
+  }
+  # (b) merge_profiles keeps the recorded order and appends only what is new.
+  eval "$(sed -n '/^merge_profiles() {/,/^}/p' "$B")"
+  [[ "$(merge_profiles core,dev,ai-agents runtime-docker,core)" == core,dev,ai-agents,runtime-docker ]] || {
+    echo "merge_profiles must keep the recorded order and append new profiles" >&2
+    exit 1
+  }
+  # (c)-(e) refusals.
+  add_refuse() {
+    local fragment="$1" err
+    shift
+    if err="$(add_bs "$@" 2>&1 >/dev/null)"; then
+      printf 'must fail: %s\n' "$*" >&2
+      exit 1
+    fi
+    [[ "$err" == *"$fragment"* ]] || {
+      printf 'expected "%s", got: %s\n' "$fragment" "$err" >&2
+      exit 1
+    }
+  }
+  add_refuse "Unknown profile: nope" plain plan --add-profiles nope
+  add_refuse "gpu-nvidia is for --target linux for now" wsl plan --add-profiles gpu-nvidia
+  add_refuse "Use --profiles or --add-profiles, not both." plain plan --profiles core --add-profiles dev
+  # (f) record_added_profiles rewrites only the profiles line, after a backup.
+  record_fn="$(sed -n '/^record_added_profiles() {/,/^}/p' "$B")"
+  record_case() {
+    (
+      # shellcheck source=script/lib/common.sh
+      source "$ROOT/script/lib/common.sh"
+      eval "$record_fn"
+      # shellcheck disable=SC2034  # read by the eval-ed record_added_profiles
+      CHEZMOI_CONFIG="$1" add_profiles="$2" profiles="$3" base_profiles="$4" command_name=apply recorded=1
+      record_added_profiles
+    )
+  }
+  rec_dir="$(mktemp -d "$HOME_T/rec.XXXXXX")"
+  cp "$add_cfg.before" "$rec_dir/chezmoi.toml"
+  record_case "$rec_dir/chezmoi.toml" runtime-docker core,dev,security,kubernetes,backup,runtime-docker core,dev,security,kubernetes,backup >/dev/null
+  changed="$(diff "$add_cfg.before" "$rec_dir/chezmoi.toml" | grep -c '^[<>]' || true)"
+  [[ "$changed" -eq 2 ]] || {
+    echo "record_added_profiles must change exactly the profiles line" >&2
+    diff "$add_cfg.before" "$rec_dir/chezmoi.toml" >&2 || true
+    exit 1
+  }
+  grep -qxF 'profiles = ["core", "dev", "security", "kubernetes", "backup", "runtime-docker"]' "$rec_dir/chezmoi.toml" || {
+    echo "record_added_profiles wrote the wrong profiles line:" >&2
+    cat "$rec_dir/chezmoi.toml" >&2
+    exit 1
+  }
+  set -- "$rec_dir"/chezmoi.toml.backup.*
+  [[ -f "$1" ]] || {
+    echo "record_added_profiles must leave a backup" >&2
+    exit 1
+  }
+  cmp -s "$1" "$add_cfg.before" || {
+    echo "record_added_profiles must leave a backup holding the original content" >&2
+    exit 1
+  }
+  # (g) adding a profile already present writes nothing and makes no backup.
+  rm -rf "$rec_dir"
+  mkdir "$rec_dir"
+  cp "$add_cfg.before" "$rec_dir/chezmoi.toml"
+  record_case "$rec_dir/chezmoi.toml" dev core,dev,security,kubernetes,backup core,dev,security,kubernetes,backup >/dev/null
+  cmp -s "$add_cfg.before" "$rec_dir/chezmoi.toml" || {
+    echo "adding an already-present profile must not touch the config" >&2
+    exit 1
+  }
+  ! compgen -G "$rec_dir/chezmoi.toml.backup.*" >/dev/null || {
+    echo "adding an already-present profile must not make a backup" >&2
+    exit 1
+  }
+  add_out="$(add_bs plain plan --add-profiles dev 2>&1 || true)"
+  [[ "$add_out" == *"Profiles already include dev; nothing to record."* ]] || {
+    printf 'expected the nothing-to-record message, got: %s\n' "$add_out" >&2
+    exit 1
+  }
+  [[ "$(grep -cF "$hint" <<<"$add_out")" -eq 1 ]] || {
+    printf 'a record without runtime-docker must print the hint once, got: %s\n' "$add_out" >&2
+    exit 1
+  }
+  rm -rf "$add_home" "$rec_dir"
+
   # --- F1: a re-run must not feed the recorded identity back through chezmoi's prompt
   # flags. --promptString is a comma-separated key=value list, so a recorded name an
   # interactive first run accepted (here with ', ' and '"') would make every later
@@ -168,7 +281,7 @@ if command -v chezmoi >/dev/null 2>&1; then
   cp "$B" "$rerun_tree/bootstrap"
   cp -R "$ROOT/script/lib" "$rerun_tree/script/lib"
   cp -R "$ROOT/chezmoi" "$rerun_tree/chezmoi"
-  for stub in apt-base apt-vendor docker-setup install-homebrew packages verify; do
+  for stub in apt-base apt-vendor docker-setup docker-substrate install-homebrew packages verify; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$rerun_tree/script/$stub"
     chmod +x "$rerun_tree/script/$stub"
   done
@@ -218,6 +331,26 @@ EOF
   grep -qxF 'gitName = "Doe, Jane \"JD\""' "$rerun_tree/home/.config/chezmoi/chezmoi.toml" || {
     echo 'F1: the recorded gitName did not survive chezmoi init:' >&2
     cat "$rerun_tree/home/.config/chezmoi/chezmoi.toml" >&2
+    exit 1
+  }
+  # End to end: `apply --add-profiles runtime-docker` on that record, then a plain `plan`
+  # uses the merged list and no longer prints the runtime-docker hint.
+  rerun_bs() {
+    env -u WSL_DISTRO_NAME -u XDG_CONFIG_HOME HOME="$rerun_tree/home" BREW_PREFIX="$rerun_tree/brew" \
+      OS_RELEASE_FILE="$FX/os-release/ubuntu-26.04" UNAME_M=x86_64 KERNEL_OSRELEASE_FILE="$FX/osrelease/plain" \
+      "$rerun_tree/bootstrap" "$@" 2>&1
+  }
+  [[ "$rerun_err" == *"$hint"* ]] || {
+    printf 'the record ["core"] must get the runtime-docker hint, got:\n%s\n' "$rerun_err" >&2
+    exit 1
+  }
+  add_err="$(rerun_bs apply --non-interactive --add-profiles runtime-docker)" || {
+    printf 'apply --add-profiles runtime-docker on a record failed:\n%s\n' "$add_err" >&2
+    exit 1
+  }
+  plan_out="$(rerun_bs plan)" || true
+  [[ "$plan_out" == *"profiles: core,runtime-docker; shell: zsh; mode: plan"* && "$plan_out" != *"$hint"* ]] || {
+    printf 'a plain plan after --add-profiles must use the merged list, got:\n%s\n' "$plan_out" >&2
     exit 1
   }
   rm -rf "$rerun_tree"
@@ -297,6 +430,8 @@ for pattern in \
   'run_step .*script/install-homebrew' \
   'run_step .*script/packages' \
   'apply_chezmoi$' \
+  'run_step "container substrate"' \
+  'Plan only: nothing was changed' \
   'run_step .*script/verify'; do
   n="$(line_of "$pattern")"
   ((n > prev)) || {
@@ -305,6 +440,9 @@ for pattern in \
   }
   prev="$n"
 done
+
+# shellcheck disable=SC2016 # literal text of the bootstrap, not an expansion
+assert_match 'run_step "container substrate" "\$ROOT/script/docker-substrate" --profiles "\$profiles"' "$B"
 
 # --- Static: the properties the brief and rulings require.
 assert_match 'chezmoi init --source|"init" --source|init --source' "$B"

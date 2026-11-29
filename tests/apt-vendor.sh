@@ -186,8 +186,13 @@ grep -qxF 'Suites: stable' "$tmp/root/sources.list.d/anthropic.sources" || fail 
 [[ -f "$tmp/root/keyrings/anthropic.asc" && -f "$tmp/root/keyrings/google-cloud.asc" && -f "$tmp/root/keyrings/microsoft.asc" ]] ||
   fail "keyrings are named by vendor key"
 # A linux-only repository is skipped on wsl even when its profile is selected.
+fresh
+run_vendor --profiles gpu-nvidia --target wsl
+[[ "$STATUS" -eq 0 && ! -e "$tmp/root/sources.list.d/nvidia-container-toolkit.sources" ]] || fail "nvidia must not be written on wsl: $OUT"
+# Docker Engine is installed inside WSL, so its repository is written there too.
+fresh
 run_vendor --profiles runtime-docker --target wsl
-[[ "$STATUS" -eq 0 && ! -e "$tmp/root/sources.list.d/docker.sources" ]] || fail "docker must not be written on wsl: $OUT"
+[[ "$STATUS" -eq 0 && -f "$tmp/root/sources.list.d/docker.sources" ]] || fail "docker must be written on wsl: $OUT"
 
 # A flat repository: Suites "/" and no Components line.
 fresh
@@ -308,7 +313,7 @@ run_vendor --profiles runtime-docker,ai-agents --target linux --check
 [[ "$OUT" == *docker.sources* ]] || fail "--check should report the missing source: $OUT"
 [[ "$(sudo_calls)" -eq 0 && "$(written)" -eq 0 ]] || fail "--check must not call sudo or write"
 # A selected profile on the wrong target is not demanded.
-run_vendor --profiles runtime-docker --target wsl --check
+run_vendor --profiles gpu-nvidia --target wsl --check
 [[ "$STATUS" -eq 0 ]] || fail "--check must not demand a repository for another target: $OUT"
 
 echo 'apt-vendor tests passed.'

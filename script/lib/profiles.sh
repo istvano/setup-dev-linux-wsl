@@ -4,7 +4,7 @@
 # list because it cannot source shell data; tests/profiles.sh compares them.
 # Consumed by sourcing scripts (bootstrap, script/render-brewfile, tests).
 # shellcheck disable=SC2034
-DEFAULT_PROFILES="core,dev,security,kubernetes,backup"
+DEFAULT_PROFILES="core,dev,security,kubernetes,backup,runtime-docker"
 VALID_PROFILES=(
   core
   dev

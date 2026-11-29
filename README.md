@@ -25,7 +25,9 @@ Any other distro, release or architecture is refused before anything changes.
 ./script/test                    # repository tests (bash 5 required)
 ```
 
-Options: `--target wsl|linux`, `--profiles CSV`, `--shell zsh|fish`,
+Options: `--target wsl|linux`, `--profiles CSV`, `--add-profiles CSV` (append to the
+recorded profiles; for a machine set up earlier, `./bootstrap apply --add-profiles
+runtime-docker`), `--shell zsh|fish`,
 `--non-interactive` (needs `--git-name NAME --git-email EMAIL`). The profile list
 must include `core`. Run it as your normal user, never as root. Existing files that chezmoi would change are copied to
 `<file>.backup.<UTC timestamp>` first.
@@ -61,7 +63,7 @@ proxy file) and the oh-my-zsh git shortcuts (`gst`, `gco`, ...). See OPERATIONS.
 | cloud-azure | no | kubelogin, and azure-cli from Microsoft's signed apt repository |
 | cloud-gcp | no | gcloud (`google-cloud-cli`) from Google's signed apt repository |
 | docs | no | d2 and pandoc for diagrams and documents |
-| runtime-docker | no | Docker Engine from Docker's signed apt repository, rootful under systemd, you in the root-equivalent `docker` group, `daemon.json` log driver `local`, plus `skopeo` (daemonless image inspect and copy); removes `docker.io` and `podman-docker` first (`script/docker-setup`; `--target linux` only for now) |
+| runtime-docker | yes (linux and wsl) | Docker Engine from Docker's signed apt repository, rootful under systemd, you in the root-equivalent `docker` group, `daemon.json` log driver `local`, plus `skopeo` (daemonless image inspect and copy); removes `docker.io` and `podman-docker` first (`script/docker-setup`); then the container substrate: network `k3d-lan`, loopback registry, builder `dev` (`script/docker-substrate`, ADR-018) |
 | ai-agents | no | Claude Code from Anthropic's signed apt repository |
 | gpu-nvidia | no | NVIDIA Container Toolkit from NVIDIA's signed apt repository (`--target linux` only for now) |
 

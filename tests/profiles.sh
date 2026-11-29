@@ -60,8 +60,11 @@ done
 # (script/apt-vendor does not validate names; bootstrap does).
 for profile in runtime-docker ai-agents cloud-gcp gpu-nvidia cloud-azure; do
   validate_profiles "core,$profile" || fail "$profile must be a valid profile"
-  [[ ",$DEFAULT_PROFILES," != *",$profile,"* ]] || fail "$profile must be opt-in"
+  [[ "$profile" == runtime-docker ]] ||
+    [[ ",$DEFAULT_PROFILES," != *",$profile,"* ]] || fail "$profile must be opt-in"
 done
+# runtime-docker is the one vendor-apt profile that is a default (both targets).
+[[ ",$DEFAULT_PROFILES," == *,runtime-docker,* ]] || fail "runtime-docker must be a default"
 while IFS=$' \t' read -r _id vprofile _rest; do
   [[ -z "$_id" || "$_id" == '#'* ]] && continue
   found=false

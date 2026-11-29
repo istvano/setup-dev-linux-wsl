@@ -356,11 +356,11 @@ over to this repository.
    no components). ADR-002's fallback rule still applies if a release gap appears.
 4. **Latest stable, no pins** (ADR-011). Vendor packages install the repository's current
    version; there is no `apt/pins.lock`.
-5. **Targets.** Each row names where it may be written. `runtime-docker` and `gpu-nvidia`
-   are `--target linux` only for now: Docker inside WSL belongs to the WSL milestone
-   (`appendWindowsPath=false`, the `code` wrapper, the credential store), and bootstrap
-   refuses both profiles on `--target wsl` with a message naming that milestone.
-   `cloud-gcp`, `cloud-azure` (azure-cli) and `ai-agents` work on both targets.
+5. **Targets.** Each row names where it may be written. `runtime-docker` works on both
+   targets (ADR-018, which lifted the original WSL refusal); `gpu-nvidia` stays
+   `--target linux` only until milestone L4, and bootstrap refuses it on `--target wsl`
+   with a message naming that milestone. `cloud-gcp`, `cloud-azure` (azure-cli) and
+   `ai-agents` work on both targets.
 6. **Docker Engine on the linux target** (`runtime-docker`, `script/docker-setup`).
    Rootful dockerd under systemd, packages `docker-ce`, `docker-ce-cli`, `containerd.io`,
    `docker-buildx-plugin`, `docker-compose-plugin`. Order inside bootstrap: guards,
@@ -428,3 +428,75 @@ The terminal palette is Solarized Light on every machine. `bat` follows with its
 `bat --list-themes`); Catppuccin Mocha is unreadable on a light background. The theme is
 built in, so there is still no theme file and no `bat cache --build`. `delta` and nvim need
 no setting, because both detect the terminal background. nvim sets no colorscheme.
+
+## ADR-018: Docker in WSL, runtime-docker by default, the container substrate
+
+Status: accepted, 2026-11-29. Narrows spec sections 7.6 and 7.7 and amends ADR-016 item 5.
+
+1. **Docker only inside WSL.** Docker Engine runs in the distro, under systemd, exactly
+   as on the linux target (`script/docker-setup`). No Docker Desktop and nothing Docker
+   on Windows. `./script/verify` fails the `single container runtime` check on WSL when
+   it finds a second endpoint: Docker Desktop's `/mnt/wsl/docker-desktop`, a
+   non-default `DOCKER_HOST` or docker context, or `wslc.exe` containers running (a
+   missing `wslc.exe` is only logged).
+2. **The operator narrowed the spec.** There is no loopback-only `daemon.json`:
+   `/etc/docker/daemon.json` stays `{"log-driver": "local"}` on both targets. WSL's NAT
+   networking (setup-dev-win ADR-006) and `localhostForwarding` already keep containers
+   off the LAN, and Windows reaches a published port at `localhost:<port>`. The Windows
+   PATH is kept and `/etc/wsl.conf` is not touched, so the `appendWindowsPath=false` and
+   `code` wrapper work that TASKS.md tied to L3 is not needed and is dropped.
+3. **runtime-docker is a default profile on both targets**:
+   `core,dev,security,kubernetes,backup,runtime-docker`. CI's systemd-less container job
+   has no dockerd, so it passes `--profiles core,dev,security,kubernetes,backup`
+   explicitly. `gpu-nvidia` is still refused on wsl.
+4. **`--add-profiles CSV`** appends to the recorded profile list (keeping its order),
+   backs up `chezmoi.toml`, and refuses `--profiles` together with it, an unknown
+   profile and `gpu-nvidia` on wsl. `plan` prints `Would record profiles: ...`. It is how
+   a machine set up before this ADR gains Docker: `./bootstrap apply --add-profiles
+   runtime-docker`.
+5. **iptables detection fails closed.** Docker needs the iptables backend that works on the
+   running kernel. `script/docker-setup` detects the active alternative and, when it is
+   the other one, stops with the exact `update-alternatives --set` command; it never switches
+   it. `--check` prints `note: iptables not checked: sudo needs a password (run 'sudo -v'
+   first)` rather than reporting drift when sudo would prompt; `./script/verify` shows
+   that note under the check's `[OK]` line. A TCP daemon listener is refused: a
+   `tcp://` entry in `daemon.json` `hosts` or the unit's `ExecStart`, or a
+   `ListenStream=` in `docker.socket` that is not a path (socket activation).
+6. **The container substrate** (`script/docker-substrate`, run by bootstrap after
+   chezmoi) is setup-dev-mac's ADR-037 without the VM, stateless objects only: network
+   `k3d-lan` on `172.30.0.0/16`, registry `shared-registry` (container
+   `k3d-shared-registry`, created with k3d) on `127.0.0.1:5000`, and a persistent buildx
+   builder `dev`. Overrides: `SUBSTRATE_NETWORK`, `SUBSTRATE_NETWORK_SUBNET`,
+   `SUBSTRATE_REGISTRY`, `SUBSTRATE_REGISTRY_HOST`, `SUBSTRATE_REGISTRY_PORT`,
+   `SUBSTRATE_BUILDER`. Because bootstrap and verify call the script without them, an
+   override is kept in `${XDG_CONFIG_HOME:-~/.config}/setup-dev-linux-wsl/substrate.env`.
+   That file is parsed, never sourced: `NAME=value` lines (blank lines and `#` comments
+   allowed), only the six names, values matching `^[A-Za-z0-9._:/-]+$`, a later line
+   winning; it must be a regular file the operator owns that is not group- or
+   world-writable. Anything else fails closed with the line number. The environment
+   wins over the file, the file over the defaults. The registry exists only with the
+   `kubernetes` profile. Apply checks the subnet against `ip -4 route` (default routes
+   skipped) and refuses an overlap, printing the command that records another subnet
+   and the re-run. It starts a stopped registry. It never deletes or recreates
+   anything: drift exits 1 and prints the fix command, with `--profiles <CSV>`
+   appended. Modes: apply, `--dry-run`, `--status`, `--verify`, `--check`. Clusters and
+   anything with data stay project-owned (ADR-010); a project's `k3d.yaml` points at
+   the substrate (OPERATIONS, Docker).
+7. **First run before the docker group is active.** Group membership applies to new
+   sessions, and Ubuntu 26.04 has neither `sg` nor `newgrp`. Until then the substrate
+   runs Docker as the operator through `sudo -u <self> -g docker --`, never as root.
+   `./script/verify` exports `DOCKER_GROUP_NONINTERACTIVE=1` so it never prompts. When
+   sudo runs without a password, verify really checks "Docker usable" and "container
+   substrate" through `sudo -n -u <self> -g docker`. When sudo would ask for one, each
+   passes with `not checked: needs sudo (run verify from a new session)` shown indented
+   under its `[OK]` line. A passing check shows every output line that starts with
+   `not checked:` or `note:` that way (docker-setup's iptables note too) and hides the
+   rest. The substrate's read-only modes (`--verify`, `--check`, `--status`,
+   `--dry-run`) default to the same `DOCKER_GROUP_NONINTERACTIVE=1` unless the caller
+   set it, so `./bootstrap plan` never prompts either; apply may. The group message
+   names a new tab or `wsl --terminate <distro>`.
+
+Rejected: Docker Desktop (a second endpoint, Windows-side state, licensing); a loopback
+`daemon.json` (breaks inter-container and Windows access for no exposure the NAT does
+not already cover); editing `wsl.conf` to drop the Windows PATH (the operator keeps it);
+a service with data in the substrate (ADR-010).
