@@ -140,23 +140,37 @@ list (verify decides; the script itself does not read profiles). Prints one stat
 GPUs are compared by **UUID** (`nvidia-smi --query-gpu=uuid,name,pci.bus_id
 --format=csv,noheader`), never by driver version.
 
+**Measured signals** (2026-11-29, from WSL, eGPU unplugged and then plugged in with
+`wsl --shutdown` in between):
+
+| | eGPU unplugged | eGPU plugged in |
+|---|---|---|
+| `nvidia-smi.exe -L` | exit 4, `NVIDIA-SMI has failed because you do not have sufficient permissions. Please try running as an administrator.` | exit 0, `GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-…)` |
+| `nvidia-smi -L` (Linux) | exit 255, `Failed to initialize NVML: N/A` | exit 0, the same line and the **same UUID** |
+| `powershell.exe -NoProfile -Command "Get-PnpDevice -PresentOnly -Class Display …"` | only `PCI\VEN_8086…` (Intel) | adds `PCI\VEN_10DE&DEV_2684…`, `NVIDIA GeForce RTX 4090`, Status `OK` |
+
+The Windows "no GPU" message is the same text a genuine permissions fault prints, so it
+is **never** read as "no GPU". Windows GPU presence comes from PnP instead: a present
+Display-class device whose InstanceId starts `PCI\VEN_10DE` (NVIDIA's PCI vendor id;
+matched on the id, not the name). Run through interop with `-NoProfile`; about a second.
+
 On `--target wsl`:
 
-| Windows `nvidia-smi.exe` | Linux `nvidia-smi` | State | Exit |
-|---|---|---|---|
-| no GPU | no GPU | `absent` | 0 |
-| sees GPUs | same UUIDs | `present` | 0 |
-| sees GPUs | none, or a strict subset | `stale`: prints the recovery (stop containers, `wsl --shutdown` from Windows, reattach, reopen the distro) | 1 |
-| not runnable (interop off, binary missing) or errors other than "no devices" | any | `failed` with the error | 1 |
-| no GPU | sees GPUs | `failed` (inconsistent) | 1 |
+| NVIDIA device in PnP | `nvidia-smi.exe -L` | Linux `nvidia-smi -L` | State | Exit |
+|---|---|---|---|---|
+| none | any | exit 255 with `Failed to initialize NVML` | `absent` | 0 |
+| present | lists UUIDs | the same UUIDs | `present` | 0 |
+| present | lists UUIDs | exit 255 with `Failed to initialize NVML`, or a strict subset | `stale`: prints the recovery (stop containers, `wsl --shutdown` from Windows, reattach, reopen the distro) | 1 |
+| present | fails | any | `failed` with its output (driver or permission fault) | 1 |
+| none | any | lists GPUs | `failed` (inconsistent) | 1 |
+| `powershell.exe` or `nvidia-smi.exe` not runnable (interop off, binary missing), or Linux fails any other way | | | `failed` with the error | 1 |
 
-On `--target linux`: `present` (Linux `nvidia-smi` lists a GPU), `absent` (no
-`nvidia-smi`, or it reports no devices), `failed` (any other error). No `stale`.
+On `--target linux`: `present` (Linux `nvidia-smi -L` lists a GPU), `absent` (no
+`nvidia-smi`, or `Failed to initialize NVML` / `No devices were found`), `failed` (any
+other error). No `stale`, no PnP.
 
-"No devices" detection: the builder determines how each `nvidia-smi` signals no GPU
-(exit code and message, Windows and Linux) on this machine with the eGPU detached and
-encodes those exact signals; any other non-zero exit is `failed`. A test fixture covers
-each.
+Fixtures for every row use invented UUIDs and InstanceIds: the machine's real GPU UUID
+and PnP instance path are hardware identifiers and stay out of tracked files.
 
 With `gpu-cuda`: when `/usr/local/cuda/version.json` exists and the GPU is present,
 compare the toolkit's CUDA version with the driver's CUDA version (the `CUDA Version` /
@@ -205,7 +219,6 @@ OPERATIONS acceptance checks.
 
 ## Left to the builder
 
-- The exact NVIDIA install commands (from NVIDIA's current docs), the CUDA key and its
-  fingerprint, and the "no devices" signals (measured on the machine, through the
-  operator).
+- The exact NVIDIA install commands (from NVIDIA's current docs) and the CUDA key and its
+  fingerprint.
 - Test structure, following the repository's fakes (`tests/lib.sh`).
