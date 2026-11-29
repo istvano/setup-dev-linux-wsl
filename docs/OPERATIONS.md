@@ -90,6 +90,73 @@ Docker, and what to know before using it:
   `docker.sources.<UTC timestamp>.bak` in `/etc/apt/sources.list.d/` (APT ignores the
   name) before the managed one replaces it.
 
+### GPU containers (gpu-nvidia, gpu-cuda; ADR-020)
+
+Add them to a machine that is already set up:
+
+```bash
+./bootstrap apply --add-profiles gpu-nvidia   # Container Toolkit + Docker's nvidia runtime; needs runtime-docker
+./bootstrap apply --add-profiles gpu-cuda     # the CUDA toolkit; no driver, no Docker needed
+```
+
+Neither installs a display driver. On WSL the driver is the Windows NVIDIA driver (manual,
+setup-dev-win spec 7.2); on `--target linux` it is the distro's own. `gpu-cuda` pins every
+driver package from NVIDIA's CUDA repository to -1 (`/etc/apt/preferences.d/nvidia-cuda.pref`),
+so a later `apt install cuda` cannot pull one in.
+
+`./script/gpu-check --vendors nvidia [--container]` reports one state per vendor, for any
+number of NVIDIA GPUs (built-in, desktop or external). `./script/verify` runs it without
+`--container` whenever `gpu-nvidia` or `gpu-cuda` is selected.
+
+| State | Meaning | What to do |
+|---|---|---|
+| `gpu nvidia: present` | Every NVIDIA GPU is visible to the distro (listed as `  <UUID>  <name>`) | Nothing |
+| `gpu nvidia: absent` | No NVIDIA GPU: `note: no NVIDIA GPU present (an eGPU must be attached before WSL starts)` on wsl, `note: no NVIDIA GPU present` on linux. Passes; exit 0 | Nothing, unless you expected one: attach it, then `wsl --shutdown` |
+| `gpu nvidia: stale` | wsl only. Windows sees a GPU the distro does not (`Windows sees: ...`, `This distro sees: ...`): the WSL VM started before it was attached | `Recovery: stop GPU containers, run "wsl --shutdown" in Windows, make sure the GPU is attached, then reopen the distro.` Exit 1 |
+| `gpu nvidia: failed` | followed by `failed: <reason>` and the tool output, indented: a driver or permission fault, `nvidia-smi.exe` not runnable (interop off, no Windows driver), an interop call that timed out, Windows and the distro disagreeing, or on linux a driver that is not loaded (the distro's own setup, never this repository). Exit 1 | Fix what the reason names |
+
+A failure to list the display adapters prints `gpu nvidia: failed` then `failed: <message>`;
+an unknown vendor prints only `failed: unknown GPU vendor <name>`.
+
+After the vendor lines, adapters no requested vendor covers are named:
+`note: other GPUs (not used by containers): Intel(R) Graphics`. With a CUDA toolkit installed,
+a toolkit newer than the driver's CUDA version prints `note: CUDA toolkit X.Y is newer than
+the driver supports (Z.W); update the NVIDIA driver`; it is a note, never a failure.
+`--container` runs `docker run --rm --gpus all ubuntu:26.04 nvidia-smi -L` and prints
+`container sees the same GPUs: <name> (<UUID>), ...`, or `failed:` when the container sees
+different GPUs or does not run. With the state not `present` it prints
+`note: container check skipped (no GPU)` or `(not every GPU vendor is present)`.
+`gpu-setup --check` prints `not checked:` when the docker group is still pending and sudo
+would prompt; open a new session.
+
+**External GPU (eGPU) runbook.** Attach it before WSL starts: WSL reads the devices once
+when its VM boots. Do not unplug it under load: hot-unplug while a container or the Windows
+driver is using the GPU can hang or crash the WSL VM. To detach cleanly, stop GPU
+containers, `wsl --shutdown`, then unplug. A GPU attached while WSL runs is `stale`; the
+recovery line is the fix.
+
+Acceptance (on the machine):
+
+1. `./bootstrap apply --add-profiles gpu-nvidia` succeeds; verify is green.
+2. eGPU attached: `script/gpu-check --vendors nvidia --container` prints `gpu nvidia: present` and passes.
+3. `docker run --rm --gpus all ollama/ollama` (or any CUDA image) sees the 4090.
+4. eGPU detached, WSL restarted: `script/gpu-check --vendors nvidia` prints
+   `gpu nvidia: absent` and `other GPUs (not used by containers): Intel(R) Graphics`;
+   verify is green with the note; a fresh `./bootstrap apply` succeeds. This is also the
+   acceptance for "a machine without an NVIDIA GPU".
+5. eGPU attached while WSL is running (or a stale VM): `gpu nvidia: stale` with the
+   recovery; after `wsl --shutdown`, `present`.
+
+A built-in NVIDIA GPU, several NVIDIA GPUs, AMD-only machines and `--target linux` with an
+NVIDIA card are covered by fixtures only (`tests/gpu-check.sh`).
+
+**Adding a GPU vendor later (for example `gpu-amd`).** Three pieces and no change to the
+NVIDIA path: `script/lib/gpu-<vendor>.sh` with `gpu_vendor_state_<vendor>` and
+`gpu_vendor_container_<vendor>` (the completeness test in `tests/gpu-check.sh` requires
+both); a profile (`profiles/gpu-<vendor>.Brewfile` and every place the catalogue is
+declared); and a case arm in `gpu_vendors_for_profiles` in `script/lib/gpu.sh`. The vendor
+module name must match `^[a-z0-9]+$` and the PCI vendor-id name in `gpu_vendor_name`.
+
 Check the vendor sources without changing anything:
 
 ```bash

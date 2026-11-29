@@ -71,6 +71,8 @@ proxy file) and the oh-my-zsh git shortcuts (`gst`, `gco`, ...). See OPERATIONS.
 | gpu-nvidia | no | NVIDIA Container Toolkit, Docker `--gpus` (both targets; needs runtime-docker), from NVIDIA's signed apt repository |
 | gpu-cuda | no | CUDA toolkit from NVIDIA's repository, opt-in; no driver |
 
+`./script/gpu-check` reports whether containers can use the GPU now, for any NVIDIA GPU or none (ADR-020); `./script/verify` runs it when a GPU profile is selected.
+
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)

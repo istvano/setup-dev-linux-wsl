@@ -22,9 +22,9 @@ record owned by the operator. Follow-up:
 
 ## Milestone 3
 
-- [ ] L4: `gpu-check` and the CUDA toolkit. The `gpu-nvidia` profile (NVIDIA Container
-      Toolkit, linux target) exists; done when an eGPU present and absent are both
-      handled.
+- [x] L4: `gpu-check`, `gpu-setup` and the `gpu-cuda` profile (ADR-020, PR #17).
+- [ ] setup-dev-win's verify reports the NVIDIA driver version (spec 7.2); setup-dev-win's
+      TASKS has no such item yet, and this repository cannot see the Windows driver.
 
 ## Milestone 5
 

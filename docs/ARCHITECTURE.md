@@ -53,6 +53,10 @@ gpu-nvidia and gpu-cuda are empty, except that runtime-docker carries one formul
 daemonless registry client). gpu-nvidia works on both targets and needs runtime-docker;
 gpu-cuda stands alone and its apt pin (`apt/preferences/nvidia-cuda.pref`) keeps every
 Linux display driver out.
+GPU state is organised by vendor (ADR-020): `script/lib/gpu.sh` is vendor-neutral and
+`script/lib/gpu-nvidia.sh` holds NVIDIA's logic. `script/gpu-setup` configures Docker's nvidia
+runtime; `script/gpu-check` reports `present`, `absent`, `stale` or `failed` per vendor, and
+`script/verify` runs it whenever a GPU profile is selected (an absent GPU passes with a note).
 runtime-docker works on both targets (ADR-018): Docker Engine lives only inside the
 distro, and `script/docker-substrate` adds the shared network `k3d-lan`, a loopback
 registry and a builder, all stateless; clusters stay project-owned. On the linux target

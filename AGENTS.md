@@ -20,8 +20,8 @@ These are deliberate defaults, not placeholders:
   VM, headless. Any other
   distro, release or architecture fails closed before anything changes. Detect WSL;
   never assume it. There are no arm64 branches (ADR-002).
-- Release fallback: if a vendor repo needed by a default or `gpu-nvidia` profile
-  publishes no 26.04 packages, the whole repo targets 24.04 for v1. Repos from
+- Release fallback: if a vendor repo needed by a default, `gpu-nvidia` or `gpu-cuda`
+  profile publishes no 26.04 packages, the whole repo targets 24.04 for v1. Repos from
   different Ubuntu releases are never mixed (ADR-002).
 - Never write a capability claim that is true of only one target. Detect it rather
   than remember it, and report accordingly.
