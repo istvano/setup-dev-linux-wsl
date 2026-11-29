@@ -103,11 +103,13 @@ Considered for when the substrate is built:
 
 For the docker-group-in-the-same-run problem: when the operator is in the `docker` group in
 `/etc/group` but the current process is not yet (`id -nG`), the substrate step and verify
-run their `docker`, `docker buildx` and `k3d` commands through `sg docker -c`, passing
-absolute paths (k3d from Homebrew's prefix) so PATH does not matter, and log that the group
-takes effect in the next session. verify **passes** in that state; it fails only when the
-operator is not in the group at all. Never a re-login mid-run. *(Builder's-check call;
-`sg` vs `sudo` remains the builder's if `sg` proves unusable.)*
+run their `docker`, `docker buildx` and `k3d` commands as the operator with the group
+added, `sudo -u <self> -g docker --`, passing absolute paths (k3d from Homebrew's prefix),
+and log that the group takes effect in the next session. Ubuntu 26.04 has no `sg` or
+`newgrp`; sudo-rs supports `-g` (probe of the `dev` distro, 2026-11-29). Running as the
+operator, not root, keeps buildx's builder record in the operator's home. verify uses
+`sudo -n` and **passes** in that state; it fails only when the operator is not in the
+group at all. Never a re-login mid-run.
 
 ## Design
 
