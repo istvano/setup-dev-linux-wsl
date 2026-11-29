@@ -17,6 +17,7 @@ TESTS=(
   apt-vendor
   docker-setup
   docker-substrate
+  agent-policy
   render-brewfile
   homebrew
   chezmoi-templates

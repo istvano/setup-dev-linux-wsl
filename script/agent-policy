@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# Install the managed MCP policy for the AI coding agents: the approved catalogue in
+# mcp/catalogue.json, ported from setup-dev-mac (ADR-029), rendered for each agent.
+#
+#   script/agent-policy --profiles CSV           render, then install what differs
+#   script/agent-policy --profiles CSV --check   report drift and exit 1 if any; needs
+#                                                no sudo and changes nothing
+#
+#   ai-agents selected  /etc/claude-code/managed-settings.json   (Claude Code)
+#   dev selected        /etc/codex/requirements.toml             (Codex)
+#   neither             nothing to do
+#
+# An MCP server is arbitrary code an agent starts with the user's privileges. The policy
+# allows only the catalogue's servers, each an exact command with a pinned version, and
+# refuses anything else. The operator still adds the servers they want (`claude mcp add`,
+# ~/.codex/config.toml); the policy only bounds what may be added.
+#
+# Claude Code: `allowManagedMcpServersOnly: true` makes this file's `allowedMcpServers`
+# the only allowlist, and a `serverCommand` entry matches the command and every argument
+# exactly, in order. The file carries exactly the Mac's three keys, in the Mac's format,
+# so it is byte for byte the Mac's mcp/managed-settings.json.
+#
+# Codex: requirements.toml's `[mcp_servers]` is an allowlist on name and identity. From
+# OpenAI's config reference (https://developers.openai.com/codex/config-reference,
+# requirements.toml, read 2026-11-29):
+#   mcp_servers: "Both the server name (<id>) and its identity must match for the MCP
+#     server to be enabled. Any configured MCP server not in the allowlist (or with a
+#     mismatched identity) is disabled."
+#   mcp_servers.<id>.identity.command: "Allow an MCP stdio server by exact command
+#     string, or use a matcher table to require an exact executable and ordered argument
+#     matchers. The string form doesn't inspect arguments, cwd, env, or env_vars."
+#   mcp_servers.<id>.identity.command.executable: "Executable that the stdio server's
+#     configured command must match exactly."
+#   mcp_servers.<id>.identity.command.args: "Ordered argument matchers for a stdio
+#     server. The configured argument list must have the same length, and every position
+#     must match."
+# and from https://developers.openai.com/codex/enterprise/managed-configuration: "The
+# executable, argument count, and argument order must match." So each server is written
+# as the matcher table, with an `exact` matcher for every argument. The string form is
+# never written: it ignores the arguments, so it would allow any version of the package.
+# An explicit `[mcp_servers]` header is always written, so that an emptied catalogue
+# still disables every server ("If mcp_servers is present but empty, the local client
+# disables all MCP servers") instead of removing the allowlist.
+#
+# Both files are rendered to a temporary directory from the catalogue, the catalogue is
+# validated first (the pinning rules of setup-dev-mac's tests/mcp-policy.sh), and both
+# renders are parsed back (json, tomllib) and compared with the catalogue before anything
+# is compared or installed: a managed settings file that does not parse makes Claude Code
+# refuse to start. Installed files are mode 0644, owned by root (sudo install). An
+# existing file that differs is first copied to <file>.backup.<UTC yyyymmddThhmmssZ>.
+# Nothing is ever deleted: removing a server from the catalogue rewrites the file whole,
+# and earlier backups stay.
+#
+# On WSL /etc is root-writable by the operator, so these files are a fallback there; the
+# Windows policy (setup-dev-win) is the real control for Claude Code in `dev`.
+#
+# Needs python3 3.11+ (standard library only: json, re, tomllib).
+# Test-only overrides; do not set in normal use: AGENT_POLICY_CATALOGUE,
+# AGENT_POLICY_CLAUDE_DIR, AGENT_POLICY_CODEX_DIR.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+# shellcheck source=script/lib/profiles.sh
+source "$ROOT/script/lib/profiles.sh"
+
+CATALOGUE="${AGENT_POLICY_CATALOGUE:-$ROOT/mcp/catalogue.json}"
+CLAUDE_FILE="${AGENT_POLICY_CLAUDE_DIR:-/etc/claude-code}/managed-settings.json"
+CODEX_FILE="${AGENT_POLICY_CODEX_DIR:-/etc/codex}/requirements.toml"
+
+usage() {
+  echo 'Usage: script/agent-policy --profiles CSV [--check]' >&2
+  exit 1
+}
+
+profiles=""
+check=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profiles)
+      require_value "$1" "${2:-}"
+      profiles="$2"
+      shift 2
+      ;;
+    --check)
+      check=1
+      shift
+      ;;
+    *) usage ;;
+  esac
+done
+[[ -n "$profiles" ]] || usage
+validate_profiles "$profiles"
+
+targets=()
+[[ ",$profiles," != *,ai-agents,* ]] || targets+=("$CLAUDE_FILE")
+[[ ",$profiles," != *,dev,* ]] || targets+=("$CODEX_FILE")
+if ((${#targets[@]} == 0)); then
+  log "Neither ai-agents (Claude Code) nor dev (Codex) is selected; nothing to do."
+  exit 0
+fi
+
+command_exists python3 || die "python3 not found; agent-policy needs it to validate and render the catalogue."
+
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+
+# render CATALOGUE OUTDIR: validate the catalogue, write OUTDIR/managed-settings.json and
+# OUTDIR/requirements.toml, then parse both back and compare them with the catalogue.
+python3 - "$CATALOGUE" "$tmpdir" <<'PY' || die "Refusing to install an agent policy from $CATALOGUE."
+import json
+import re
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("python3 3.11 or newer is required (tomllib); found " + sys.version.split()[0])
+import tomllib
+
+catalogue_path, outdir = sys.argv[1], sys.argv[2]
+
+try:
+    with open(catalogue_path) as handle:
+        catalogue = json.load(handle)
+except OSError as error:
+    sys.exit(f"{catalogue_path}: cannot read: {error}")
+except ValueError as error:
+    sys.exit(f"{catalogue_path}: not valid JSON: {error}")
+
+# The pinning rules of setup-dev-mac tests/mcp-policy.sh. A resolver fetches a package
+# at run time; its package spec (the first argument that is not a flag) must carry an
+# explicit version, never a moving tag.
+RESOLVERS = {"npx", "uvx", "pipx", "bunx", "pnpm", "dlx"}
+UNPINNED = re.compile(r"@(latest|next|beta|canary|\*)$")
+NAME = re.compile(r"^[a-z0-9-]+$")
+
+
+def spec_is_pinned(arg):
+    if UNPINNED.search(arg):
+        return False
+    body = arg[1:] if arg.startswith("@") else arg  # @scope/name is not a version
+    return "@" in body
+
+
+errors = []
+if not isinstance(catalogue, list):
+    errors.append("the catalogue must be a list of {name, command} entries")
+    catalogue = []
+seen = set()
+for index, entry in enumerate(catalogue):
+    where = f"entry {index}"
+    if not isinstance(entry, dict) or set(entry) != {"name", "command"}:
+        errors.append(f"{where}: keys must be exactly name and command")
+        continue
+    name, command = entry["name"], entry["command"]
+    if not isinstance(name, str) or not NAME.match(name):
+        errors.append(f"{where}: name {name!r} must match ^[a-z0-9-]+$")
+    elif name in seen:
+        errors.append(f"{where}: duplicate name {name!r}")
+    else:
+        seen.add(name)
+    if not isinstance(command, list) or not command or not all(isinstance(a, str) and a for a in command):
+        errors.append(f"{where}: command must be a non-empty list of non-empty strings")
+        continue
+    if not all(a.isprintable() for a in command):
+        errors.append(f"{where}: every command argument must be printable (no control characters)")
+        continue
+    program = command[0].rsplit("/", 1)[-1]
+    if program in RESOLVERS:
+        spec = next((a for a in command[1:] if not a.startswith("-")), None)
+        if spec is None:
+            errors.append(f"{where}: {program} invocation names no package")
+        elif not spec_is_pinned(spec):
+            errors.append(f"{where}: {program} package {spec!r} is unpinned; it needs an explicit version")
+if errors:
+    print(f"{catalogue_path}: catalogue validation failed", file=sys.stderr)
+    for error in errors:
+        print(f"  - {error}", file=sys.stderr)
+    sys.exit(1)
+
+
+def q(value):
+    # A JSON string is a valid TOML basic string here: ASCII only (\uXXXX escapes), and
+    # every escape json.dumps emits for printable text (\" \\) is also a TOML escape.
+    return json.dumps(value, ensure_ascii=True)
+
+
+# Claude Code, in the Mac's format: one serverCommand per line.
+claude = ["{", '  "allowManagedMcpServersOnly": true,']
+if catalogue:
+    claude.append('  "allowedMcpServers": [')
+    entries = ['    { "serverCommand": [' + ", ".join(q(a) for a in e["command"]) + "] }" for e in catalogue]
+    claude.append(",\n".join(entries))
+    claude.append("  ],")
+else:
+    claude.append('  "allowedMcpServers": [],')
+claude += ['  "deniedMcpServers": []', "}"]
+claude_text = "\n".join(claude) + "\n"
+
+codex = [
+    "# Managed by setup-dev-linux-wsl: script/agent-policy renders this file from",
+    "# mcp/catalogue.json and replaces it whole. Edit the catalogue, not this file.",
+    "# Codex enables an MCP server only when its name and its identity match an entry",
+    "# below: the exact executable and every argument, exactly and in order. Any other",
+    "# server is disabled.",
+    "[mcp_servers]",
+]
+for entry in catalogue:
+    executable, args = entry["command"][0], entry["command"][1:]
+    codex += ["", f"[mcp_servers.{entry['name']}.identity]", f"command = {{ executable = {q(executable)}, args = ["]
+    codex += [f'  {{ match = "exact", value = {q(a)} }},' for a in args]
+    codex.append("] }")
+codex_text = "\n".join(codex) + "\n"
+
+# Parse both renders back and require them to say exactly what the catalogue says.
+expected_claude = {
+    "allowManagedMcpServersOnly": True,
+    "allowedMcpServers": [{"serverCommand": e["command"]} for e in catalogue],
+    "deniedMcpServers": [],
+}
+expected_codex = {
+    "mcp_servers": {
+        e["name"]: {"identity": {"command": {
+            "executable": e["command"][0],
+            "args": [{"match": "exact", "value": a} for a in e["command"][1:]],
+        }}}
+        for e in catalogue
+    }
+}
+try:
+    parsed_claude = json.loads(claude_text)
+    parsed_codex = tomllib.loads(codex_text)
+except ValueError as error:
+    sys.exit(f"a rendered policy does not parse: {error}")
+if parsed_claude != expected_claude or list(parsed_claude) != list(expected_claude):
+    sys.exit("the rendered managed-settings.json does not match the catalogue")
+if parsed_codex != expected_codex:
+    sys.exit("the rendered requirements.toml does not match the catalogue")
+
+for name, text in (("managed-settings.json", claude_text), ("requirements.toml", codex_text)):
+    with open(f"{outdir}/{name}", "w") as handle:
+        handle.write(text)
+PY
+
+rendered() { printf '%s/%s\n' "$tmpdir" "$(basename "$1")"; }
+
+if ((check)); then
+  drift=0
+  for target in "${targets[@]}"; do
+    if [[ ! -e "$target" ]]; then
+      printf 'drift: %s is missing\n' "$target"
+      drift=1
+    elif ! cmp -s "$(rendered "$target")" "$target"; then
+      printf 'drift: %s differs from the render of mcp/catalogue.json\n' "$target"
+      drift=1
+    fi
+  done
+  ((drift)) || success "Agent policy in place: $(printf '%s ' "${targets[@]}")"
+  exit "$drift"
+fi
+
+require_not_root
+
+for target in "${targets[@]}"; do
+  source_file="$(rendered "$target")"
+  dir="$(dirname "$target")"
+  [[ ! -d "$target" ]] || die "$target is a directory; expected the policy file."
+  if [[ -e "$target" ]] && cmp -s "$source_file" "$target"; then
+    log "$target already in place."
+    continue
+  fi
+  [[ -d "$dir" ]] || sudo install -d -m 0755 "$dir"
+  if [[ -e "$target" || -L "$target" ]]; then
+    backup="${target}.backup.$(date -u +%Y%m%dT%H%M%SZ)"
+    [[ ! -e "$backup" ]] || die "$backup already exists; re-run in a second so no backup is overwritten."
+    sudo cp -p "$target" "$backup"
+    log "Backed up $target to $backup"
+  fi
+  sudo install -m 0644 "$source_file" "$target"
+  log "Wrote $target"
+done

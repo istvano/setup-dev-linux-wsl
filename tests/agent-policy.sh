@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# script/agent-policy and mcp/catalogue.json. Behaviour runs against a fake sudo on
+# PATH (it logs, then runs the command as the current user) and temporary policy
+# directories, so it needs neither root nor Linux. The renders are compared byte for
+# byte with the golden files in tests/fixtures/agent-policy/ and parsed with jq and
+# Python's tomllib, the parsers closest to what Claude Code and Codex do.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib.sh
+source "$ROOT/tests/lib.sh"
+
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+SCRIPT="$ROOT/script/agent-policy"
+CATALOGUE="$ROOT/mcp/catalogue.json"
+FX="$ROOT/tests/fixtures/agent-policy"
+[[ -x "$SCRIPT" ]] || fail "script/agent-policy is missing or not executable"
+[[ -f "$CATALOGUE" ]] || fail "mcp/catalogue.json is missing"
+command -v jq >/dev/null 2>&1 || fail "jq is required by tests/agent-policy.sh"
+python3 -c 'import tomllib' 2>/dev/null || fail "python3 3.11+ (tomllib) is required by tests/agent-policy.sh"
+
+# --- The catalogue: the Mac's six servers, exactly and in order (setup-dev-mac ADR-029).
+expected='{"name":"context7","command":["npx","-y","@upstash/context7-mcp@4.0.2"]}
+{"name":"fetch","command":["uvx","mcp-server-fetch@2026.8.18"]}
+{"name":"git","command":["uvx","mcp-server-git@2026.8.18"]}
+{"name":"sequential-thinking","command":["npx","-y","@modelcontextprotocol/server-sequential-thinking@2026.7.4"]}
+{"name":"atlassian","command":["npx","-y","mcp-remote@0.1.38","https://mcp.atlassian.com/v1/sse"]}
+{"name":"slack","command":["npx","-y","slack-mcp-server@1.3.0"]}'
+[[ "$(jq -c '.[]' "$CATALOGUE")" == "$expected" ]] ||
+  fail "mcp/catalogue.json is not the Mac's six servers in order: $(jq -c '.[]' "$CATALOGUE")"
+refute_match '@(latest|next|beta|canary|\*)"' "$CATALOGUE"
+refute_match 'serverName' "$CATALOGUE"
+
+# Nothing the script installs is ever deleted or forced. Its only rm is the trap that
+# removes its own mktemp -d render directory; that one line is excluded, by exact text.
+# shellcheck disable=SC2016  # a literal source line, not an expansion
+trap_line='trap '\''rm -rf "$tmpdir"'\'' EXIT'
+[[ "$(grep -c -x -F -- "$trap_line" "$SCRIPT")" -eq 1 ]] || fail "the render-directory trap line changed: update this test"
+assert_match '^tmpdir="\$\(mktemp -d\)"$' "$SCRIPT"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+grep -v -x -F -- "$trap_line" "$SCRIPT" >"$tmp/script-without-trap"
+refute_match '(^|[^[:alnum:]_-])rm |--force|unlink|shred' "$tmp/script-without-trap"
+refute_match 'curl|wget|\| *(ba)?sh' "$SCRIPT"
+
+# Never as root: EUID is readonly, so assert statically, as tests/docker-setup.sh does,
+# that the guard sits after the --check branch (which needs no privilege) and before the
+# first sudo call.
+guard="$(grep -n '^require_not_root$' "$SCRIPT" | cut -d: -f1)"
+# shellcheck disable=SC2016  # a literal source line, not an expansion
+checkend="$(grep -n -F '  exit "$drift"' "$SCRIPT" | cut -d: -f1)"
+firstsudo="$(grep -n 'sudo ' "$SCRIPT" | grep -v -e '^[0-9]*:#' -e printf -e 'log ' | head -n1 | cut -d: -f1)"
+[[ -n "$guard" && -n "$checkend" && -n "$firstsudo" && "$checkend" -lt "$guard" && "$guard" -lt "$firstsudo" ]] ||
+  fail "require_not_root must follow the --check branch and precede the first sudo call"
+# require_not_root itself refuses root through is_root (tests/platform.sh proves that).
+assert_match '^require_not_root\(\) \{' "$ROOT/script/lib/common.sh"
+
+bin="$tmp/bin"
+mkdir -p "$bin"
+cat >"$bin/sudo" <<'FAKE'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
+exec "$@"
+FAKE
+chmod +x "$bin/sudo"
+
+LOG="$tmp/fake.log"
+CLAUDE_DIR="$tmp/etc/claude-code"
+CODEX_DIR="$tmp/etc/codex"
+CLAUDE_FILE="$CLAUDE_DIR/managed-settings.json"
+CODEX_FILE="$CODEX_DIR/requirements.toml"
+fresh() {
+  rm -rf "${tmp:?}/etc"
+  mkdir -p "$tmp/etc"
+  : >"$LOG"
+}
+run() {
+  STATUS=0
+  OUT="$(
+    PATH="$bin:$PATH" FAKE_LOG="$LOG" AGENT_POLICY_CLAUDE_DIR="$CLAUDE_DIR" \
+      AGENT_POLICY_CODEX_DIR="$CODEX_DIR" "$SCRIPT" "$@" 2>&1
+  )" || STATUS=$?
+}
+sudo_calls() { grep -c '^sudo ' "$LOG" || true; }
+
+# Usage errors exit 1 and change nothing.
+for args in '' '--bogus' '--check' '--profiles' '--profiles --check' '--profiles nosuch'; do
+  fresh
+  # shellcheck disable=SC2086  # deliberate split of the argument string
+  run $args
+  [[ "$STATUS" -eq 1 && "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" && ! -e "$CODEX_DIR" ]] ||
+    fail "agent-policy '$args' should exit 1 without sudo or writes, got $STATUS: $OUT"
+done
+
+# --- Catalogue validation, through a temporary catalogue. Each must fail before any
+# render, so with --check the output names the problem and reports no drift.
+bad_catalogue() {
+  local description="$1" pattern="$2" json="$3"
+  printf '%s\n' "$json" >"$tmp/bad.json"
+  fresh
+  STATUS=0
+  OUT="$(
+    PATH="$bin:$PATH" FAKE_LOG="$LOG" AGENT_POLICY_CATALOGUE="$tmp/bad.json" \
+      AGENT_POLICY_CLAUDE_DIR="$CLAUDE_DIR" AGENT_POLICY_CODEX_DIR="$CODEX_DIR" \
+      "$SCRIPT" --profiles core,dev,ai-agents 2>&1
+  )" || STATUS=$?
+  [[ "$STATUS" -eq 1 ]] || fail "catalogue with $description was accepted: $OUT"
+  [[ "$OUT" =~ $pattern ]] || fail "catalogue with $description: expected /$pattern/ in: $OUT"
+  [[ "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" && ! -e "$CODEX_DIR" ]] ||
+    fail "catalogue with $description still wrote something: $(cat "$LOG")"
+}
+bad_catalogue '@latest' 'unpinned' \
+  '[{"name": "context7", "command": ["npx", "-y", "@upstash/context7-mcp@latest"]}]'
+bad_catalogue 'an unversioned npx -y foo' 'unpinned' \
+  '[{"name": "foo", "command": ["npx", "-y", "foo"]}]'
+bad_catalogue 'an unversioned scoped package' 'unpinned' \
+  '[{"name": "foo", "command": ["npx", "-y", "@scope/foo"]}]'
+bad_catalogue 'an unversioned uvx package' 'unpinned' \
+  '[{"name": "foo", "command": ["uvx", "foo"]}]'
+bad_catalogue 'a resolver naming no package' 'names no package' \
+  '[{"name": "foo", "command": ["npx", "-y"]}]'
+bad_catalogue 'a duplicate name' 'duplicate' \
+  '[{"name": "git", "command": ["uvx", "mcp-server-git@2026.8.18"]}, {"name": "git", "command": ["uvx", "mcp-server-fetch@2026.8.18"]}]'
+bad_catalogue 'a bad name' 'name .*must match' \
+  '[{"name": "Git_Server", "command": ["uvx", "mcp-server-git@2026.8.18"]}]'
+bad_catalogue 'a serverName entry' 'keys must be' \
+  '[{"serverName": "github"}]'
+bad_catalogue 'a string command' 'command must be a non-empty list' \
+  '[{"name": "foo", "command": "npx -y foo@1.0.0"}]'
+bad_catalogue 'an empty command' 'command must be a non-empty list' \
+  '[{"name": "foo", "command": []}]'
+bad_catalogue 'a control character' 'printable' \
+  '[{"name": "foo", "command": ["npx", "-y", "foo@1.0.0\n"]}]'
+bad_catalogue 'an object, not a list' 'must be a list' \
+  '{"name": "foo", "command": ["npx", "-y", "foo@1.0.0"]}'
+bad_catalogue 'invalid JSON' 'not valid JSON' \
+  '[{"name": "foo",'
+# The validator still accepts a well-formed catalogue, so the cases above fail for
+# their own reason and not for a broken validator.
+printf '%s\n' '[{"name": "foo", "command": ["npx", "-y", "@scope/foo@1.2.3", "--flag"]}]' >"$tmp/good.json"
+fresh
+STATUS=0
+OUT="$(PATH="$bin:$PATH" FAKE_LOG="$LOG" AGENT_POLICY_CATALOGUE="$tmp/good.json" \
+  AGENT_POLICY_CLAUDE_DIR="$CLAUDE_DIR" AGENT_POLICY_CODEX_DIR="$CODEX_DIR" \
+  "$SCRIPT" --profiles core,dev,ai-agents 2>&1)" || STATUS=$?
+[[ "$STATUS" -eq 0 ]] || fail "a pinned scoped catalogue was refused: $OUT"
+
+# --- Rendering: both files equal the golden fixtures byte for byte and parse.
+fresh
+run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 0 ]] || fail "apply of both files failed ($STATUS): $OUT"
+cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json" ||
+  fail "managed-settings.json differs from the golden file: $(diff "$FX/managed-settings.json" "$CLAUDE_FILE" || true)"
+cmp -s "$CODEX_FILE" "$FX/requirements.toml" ||
+  fail "requirements.toml differs from the golden file: $(diff "$FX/requirements.toml" "$CODEX_FILE" || true)"
+jq -e . "$CLAUDE_FILE" >/dev/null || fail "managed-settings.json does not parse as JSON"
+python3 -c 'import tomllib,sys; tomllib.load(open(sys.argv[1],"rb"))' "$CODEX_FILE" ||
+  fail "requirements.toml does not parse as TOML"
+[[ "$(jq -c 'keys_unsorted' "$CLAUDE_FILE")" == '["allowManagedMcpServersOnly","allowedMcpServers","deniedMcpServers"]' ]] ||
+  fail "managed-settings.json must carry exactly the Mac's three keys in order"
+[[ "$(jq -c '.allowedMcpServers | map(.serverCommand)' "$CLAUDE_FILE")" == "$(jq -c 'map(.command)' "$CATALOGUE")" ]] ||
+  fail "allowedMcpServers is not the catalogue's commands in order"
+refute_match 'wslInheritsWindowsSettings|serverName' "$CLAUDE_FILE"
+# Codex: every server's identity is the exact executable plus an exact matcher for each
+# argument, in order. A string identity.command would ignore the arguments (any version).
+python3 - "$CODEX_FILE" "$CATALOGUE" <<'PY' || fail "requirements.toml does not match the catalogue exactly"
+import json, sys, tomllib
+with open(sys.argv[1], "rb") as handle:
+    toml = tomllib.load(handle)
+with open(sys.argv[2]) as handle:
+    catalogue = json.load(handle)
+expected = {
+    entry["name"]: {"identity": {"command": {
+        "executable": entry["command"][0],
+        "args": [{"match": "exact", "value": arg} for arg in entry["command"][1:]],
+    }}}
+    for entry in catalogue
+}
+sys.exit(0 if toml == {"mcp_servers": expected} and list(toml["mcp_servers"]) == list(expected) else 1)
+PY
+refute_match '^[[:space:]]*(identity[[:space:]]*=[[:space:]]*\{[[:space:]]*)?command[[:space:]]*=[[:space:]]*"' "$CODEX_FILE"
+# Installed through sudo install -m 0644, into directories it created.
+grep -qx "sudo install -d -m 0755 $CLAUDE_DIR" "$LOG" || fail "the Claude directory was not created: $(cat "$LOG")"
+grep -qx "sudo install -d -m 0755 $CODEX_DIR" "$LOG" || fail "the Codex directory was not created: $(cat "$LOG")"
+grep -qE "^sudo install -m 0644 [^ ]+/managed-settings\.json $CLAUDE_FILE\$" "$LOG" || fail "managed-settings.json not installed with sudo install -m 0644: $(cat "$LOG")"
+grep -qE "^sudo install -m 0644 [^ ]+/requirements\.toml $CODEX_FILE\$" "$LOG" || fail "requirements.toml not installed with sudo install -m 0644: $(cat "$LOG")"
+[[ "$(stat -c %a "$CLAUDE_FILE" 2>/dev/null || stat -f %Lp "$CLAUDE_FILE")" == 644 ]] || fail "managed-settings.json is not mode 0644"
+[[ -z "$(find "$tmp/etc" -name '*.backup.*')" ]] || fail "a fresh install needs no backup"
+
+# A second apply changes nothing: no sudo call at all.
+: >"$LOG"
+run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 0 && "$(sudo_calls)" -eq 0 ]] || fail "a second apply should not call sudo: $(cat "$LOG")"
+{ cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json" && cmp -s "$CODEX_FILE" "$FX/requirements.toml"; } ||
+  fail "a second apply changed the files"
+
+# --- Profile gating: ai-agents is Claude Code, dev is Codex.
+fresh
+run --profiles core,ai-agents
+[[ "$STATUS" -eq 0 && -f "$CLAUDE_FILE" && ! -e "$CODEX_DIR" ]] || fail "core,ai-agents must write only the Claude file: $OUT"
+fresh
+run --profiles core,dev
+[[ "$STATUS" -eq 0 && -f "$CODEX_FILE" && ! -e "$CLAUDE_DIR" ]] || fail "core,dev must write only the Codex file: $OUT"
+for mode in '' --check; do
+  fresh
+  # shellcheck disable=SC2086
+  run --profiles core $mode
+  [[ "$STATUS" -eq 0 && "$OUT" == *'nothing to do'* && "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" && ! -e "$CODEX_DIR" ]] ||
+    fail "core alone ('$mode') must do nothing: $OUT"
+done
+
+# --- --check: clean 0, missing 1, edited 1; never sudo, never a write.
+fresh
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 1 && "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" && ! -e "$CODEX_DIR" ]] ||
+  fail "--check on a missing install must exit 1 without sudo or writes: $OUT"
+[[ "$OUT" == *"drift: $CLAUDE_FILE is missing"* && "$OUT" == *"drift: $CODEX_FILE is missing"* ]] ||
+  fail "--check must report both files missing: $OUT"
+run --profiles core,dev,ai-agents
+: >"$LOG"
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 0 && "$OUT" != *drift* && "$(sudo_calls)" -eq 0 ]] || fail "--check on a clean install must pass: $OUT"
+printf '{"allowedMcpServers": []}\n' >"$CLAUDE_FILE"
+printf '# edited\n' >>"$CODEX_FILE"
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 1 && "$(sudo_calls)" -eq 0 ]] || fail "--check on an edited install must exit 1 without sudo: $OUT"
+[[ "$OUT" == *"drift: $CLAUDE_FILE differs"* && "$OUT" == *"drift: $CODEX_FILE differs"* ]] ||
+  fail "--check must report both files as differing: $OUT"
+[[ "$(cat "$CLAUDE_FILE")" == '{"allowedMcpServers": []}' && -z "$(find "$tmp/etc" -name '*.backup.*')" ]] ||
+  fail "--check must not touch an edited file"
+# Gated --check: only the selected agent's file is compared.
+run --profiles core,dev --check
+[[ "$STATUS" -eq 1 && "$OUT" != *managed-settings* ]] || fail "core,dev --check must look only at the Codex file: $OUT"
+
+# --- Apply over edited files: back up the old content, then install the render.
+: >"$LOG"
+run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 0 ]] || fail "apply over edited files failed ($STATUS): $OUT"
+bk="$(find "$CLAUDE_DIR" -name 'managed-settings.json.backup.*')"
+[[ -n "$bk" && "$(cat "$bk")" == '{"allowedMcpServers": []}' ]] || fail "the edited managed-settings.json was not backed up intact"
+[[ "$(basename "$bk")" =~ ^managed-settings\.json\.backup\.[0-9]{8}T[0-9]{6}Z$ ]] || fail "backup name is not <file>.backup.<UTC timestamp>: $bk"
+bk="$(find "$CODEX_DIR" -name 'requirements.toml.backup.*')"
+[[ -n "$bk" && "$(tail -n1 "$bk")" == '# edited' ]] || fail "the edited requirements.toml was not backed up intact"
+{ cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json" && cmp -s "$CODEX_FILE" "$FX/requirements.toml"; } ||
+  fail "apply did not restore the rendered files"
+grep -qE "^sudo cp -p $CLAUDE_FILE $CLAUDE_FILE\.backup\." "$LOG" || fail "the backup must be made with sudo: $(cat "$LOG")"
+# The backup comes before the install, and the existing directories are not recreated.
+[[ "$(grep -n 'managed-settings' "$LOG" | head -n1)" == *'sudo cp -p'* ]] || fail "backup must precede install: $(cat "$LOG")"
+refute_match 'install -d' "$LOG"
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 0 ]] || fail "--check after repair must pass: $OUT"
+
+echo 'agent-policy: OK'
