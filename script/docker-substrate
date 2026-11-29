@@ -27,7 +27,8 @@
 #
 # Docker is reached through docker_group_run (script/lib/common.sh): directly when this
 # process has the docker group, else as `sudo -u <self> -g docker` until the new
-# membership takes effect. Never as root.
+# membership takes effect. Never as root. The read-only modes (--verify, --check,
+# --status, --dry-run) default DOCKER_GROUP_NONINTERACTIVE=1, so that sudo never prompts.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=script/lib/common.sh
@@ -486,6 +487,9 @@ main() {
     exit 0
   fi
   require_not_root
+  # The read-only modes never prompt: through docker_group_run a pending group means sudo,
+  # and `./bootstrap plan` runs --check. A caller's own setting is kept; apply may prompt.
+  [[ "$MODE" == apply ]] || : "${DOCKER_GROUP_NONINTERACTIVE:=1}"
   load_settings
   if [[ "$NETWORK_SUBNET" != */* ]] || ! cidr_overlap "$NETWORK_SUBNET" "$NETWORK_SUBNET"; then
     die "SUBSTRATE_NETWORK_SUBNET is not an IPv4 CIDR: $NETWORK_SUBNET"

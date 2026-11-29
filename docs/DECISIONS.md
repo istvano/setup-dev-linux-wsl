@@ -489,7 +489,10 @@ Status: accepted, 2026-11-29. Narrows spec sections 7.6 and 7.7 and amends ADR-0
    passes with `not checked: needs sudo (run verify from a new session)` shown indented
    under its `[OK]` line. A passing check shows every output line that starts with
    `not checked:` or `note:` that way (docker-setup's iptables note too) and hides the
-   rest. The group message names a new tab or `wsl --terminate <distro>`.
+   rest. The substrate's read-only modes (`--verify`, `--check`, `--status`,
+   `--dry-run`) default to the same `DOCKER_GROUP_NONINTERACTIVE=1` unless the caller
+   set it, so `./bootstrap plan` never prompts either; apply may. The group message
+   names a new tab or `wsl --terminate <distro>`.
 
 Rejected: Docker Desktop (a second endpoint, Windows-side state, licensing); a loopback
 `daemon.json` (breaks inter-container and Windows access for no exposure the NAT does

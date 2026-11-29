@@ -410,6 +410,25 @@ grep -q '^sudo ' "$LOG" || fail "(g2) no sudo calls: $(cat "$LOG")"
 [[ -z "$(grep '^sudo ' "$LOG" | grep -v '^sudo -n -u alice -g docker -- ' || true)" ]] ||
   fail "(g2) every sudo call must carry -n: $(cat "$LOG")"
 
+# (g3) The read-only modes default to sudo -n, so `./bootstrap plan` (which runs --check
+# without the variable) never prompts; a caller's explicit 0 is kept. Apply is (g).
+for mode in --verify --check --status; do
+  fresh
+  complete_state
+  T_GROUPS='alice sudo'
+  run --profiles "$PROF" "$mode"
+  [[ "$STATUS" -eq 0 ]] || fail "(g3) pending $mode failed: $OUT"
+  grep -q '^sudo ' "$LOG" || fail "(g3) $mode made no sudo call: $(cat "$LOG")"
+  [[ -z "$(grep '^sudo ' "$LOG" | grep -v '^sudo -n -u alice -g docker -- ' || true)" ]] ||
+    fail "(g3) $mode must default to sudo -n: $(cat "$LOG")"
+done
+fresh
+complete_state
+T_GROUPS='alice sudo'
+run_with DOCKER_GROUP_NONINTERACTIVE=0 -- --profiles "$PROF" --verify
+[[ "$STATUS" -eq 0 && -z "$(grep '^sudo -n ' "$LOG" || true)" ]] ||
+  fail "(g3) an explicit DOCKER_GROUP_NONINTERACTIVE=0 must be kept: $(cat "$LOG")"
+
 # (h) Group absent: exit 1 naming the user, no docker call.
 fresh
 T_GROUPS='alice sudo'

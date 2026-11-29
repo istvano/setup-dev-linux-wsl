@@ -152,7 +152,8 @@ without a password it really checks Docker and the substrate through
 session)` indented under their `[OK]` line. Any `not checked:` or `note:` line of a
 passing check is shown that way, such as docker-setup's
 `note: iptables not checked: sudo needs a password (run 'sudo -v' first)`; the rest
-of a pass's output is hidden.
+of a pass's output is hidden. The script's read-only modes (`--verify`, `--check`,
+`--status`, `--dry-run`) use `sudo -n` too, so `./bootstrap plan` never prompts.
 
 Clusters are project-owned. Keep a `k3d.yaml` in the project repository and point it at
 the substrate, binding cluster ports to loopback (`127.0.0.1:8080:80`):
