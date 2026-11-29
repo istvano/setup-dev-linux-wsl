@@ -237,5 +237,5 @@ profiles the same way (gpu-nvidia, ai-agents).
 
 ## Left to the builder
 
-The exact Docker Desktop / `wslc` detection, the `sg` vs `sudo` choice for the first run,
+The exact Docker Desktop detection, the first-run `sudo -g` details,
 how the TCP-listener check reads the unit, and test structure.
