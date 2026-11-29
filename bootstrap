@@ -14,7 +14,7 @@
 #   --git-name NAME         git user.name (chezmoi prompt "Git user.name")
 #   --git-email EMAIL       git user.email (chezmoi prompt "Git user.email")
 #
-# Order: guards, apt-base, docker conflicts, apt-vendor, docker setup, install-homebrew, packages, chezmoi, verify. Exit 0 on
+# Order: guards, apt-base, docker conflicts, apt-vendor, docker setup, install-homebrew, packages, chezmoi, container substrate, verify. Exit 0 on
 # success, 1 on failure. Never run as root; the individual steps elevate themselves.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -385,6 +385,10 @@ run_step "Homebrew" "$ROOT/script/install-homebrew"
 activate_homebrew || [[ "$command_name" == plan ]] || die "Homebrew did not activate after install."
 run_step "Homebrew packages" "$ROOT/script/packages" --profiles "$profiles" --shell "$shell_choice"
 apply_chezmoi
+# After chezmoi so a freshly applied ~/.docker is in place; the substrate needs the
+# daemon (Docker Engine step) and only acts when runtime-docker is selected. Plan runs
+# its --check.
+run_step "container substrate" "$ROOT/script/docker-substrate" --profiles "$profiles"
 if [[ "$command_name" == plan ]]; then
   log "Plan only: nothing was changed. verify runs at the end of apply."
   exit 0

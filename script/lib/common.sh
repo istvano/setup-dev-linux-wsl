@@ -281,3 +281,66 @@ docker_group_run() {
       ;;
   esac
 }
+
+# docker_usable: the CLI can reach the daemon and has compose and buildx, as the invoking
+# user. Runs through docker_group_run with DOCKER_GROUP_NONINTERACTIVE=1, so a group that
+# is only pending is still exercised. When sudo refuses to run without a password the
+# check is reported as not made rather than failed: a verify run from a new session has
+# the group active and needs no sudo at all.
+docker_usable() {
+  local docker_bin state sub words
+  docker_bin="$(command -v docker)" || {
+    printf 'docker is not installed.\n' >&2
+    return 1
+  }
+  state="$(docker_group_state)"
+  [[ "$state" != pending ]] || printf 'docker group membership is pending; it takes effect in the next session.\n'
+  # IFS is newline and tab here, so each subcommand is spelled as its own words.
+  for sub in "info" "compose version" "buildx version"; do
+    IFS=" " read -r -a words <<<"$sub"
+    if ! DOCKER_GROUP_NONINTERACTIVE=1 docker_group_run "$docker_bin" "${words[@]}" >/dev/null 2>&1; then
+      if [[ "$state" == pending ]] && ! sudo -n true 2>/dev/null; then
+        printf 'not checked: needs sudo (run verify from a new session)\n'
+        return 0
+      fi
+      # shellcheck disable=SC2016 # backticks are literal text
+      printf '`docker %s` failed for %s.\n' "$sub" "$(id -un)" >&2
+      return 1
+    fi
+  done
+}
+
+# single_container_runtime: on WSL, exactly one container runtime may be in play. Docker
+# Desktop's WSL integration, a remote DOCKER_HOST, a non-default docker context or running
+# WSL-native (wslc) containers each make `docker` and the substrate describe only one of
+# two runtimes. wslc ships with WSL 3, so its presence is normal; only running containers
+# count, and a timeout or error from it is logged, not failed.
+single_container_runtime() {
+  local marker="${DOCKER_DESKTOP_MARKER:-/mnt/wsl/docker-desktop}"
+  local wslc="${WSLC_EXE:-/mnt/c/Program Files/WSL/wslc.exe}"
+  local problems=() ctx running rc=0
+  [[ ! -e "$marker" ]] || problems+=("Docker Desktop's WSL integration ($marker exists)")
+  if [[ -n "${DOCKER_HOST:-}" && "$DOCKER_HOST" != unix:///var/run/docker.sock ]]; then
+    problems+=("DOCKER_HOST=$DOCKER_HOST")
+  fi
+  if command -v docker >/dev/null 2>&1; then
+    ctx="$(docker context show 2>/dev/null || true)"
+    [[ -z "$ctx" || "$ctx" == default ]] || problems+=("docker context '$ctx'")
+  fi
+  if [[ -x "$wslc" ]]; then
+    running="$(timeout 15 "$wslc" list --quiet 2>/dev/null)" || rc=$?
+    if ((rc != 0)); then
+      printf 'wslc.exe list did not answer (status %s); WSL containers not checked.\n' "$rc"
+    elif [[ -n "${running//[[:space:]]/}" ]]; then
+      problems+=("running wslc containers (see \`wslc.exe list\`; stop them with \`wslc.exe stop\`)")
+    fi
+  else
+    printf 'wslc.exe not problems at %s; WSL containers not checked.\n' "$wslc"
+  fi
+  ((${#problems[@]} == 0)) && return 0
+  printf 'a second container runtime is in play:\n'
+  printf '  - %s\n' "${problems[@]}"
+  # shellcheck disable=SC2016 # backticks are literal text
+  printf 'Two runtimes make `docker` and the substrate report only one of them; use one.\n'
+  return 1
+}

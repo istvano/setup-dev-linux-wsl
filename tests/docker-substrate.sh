@@ -3,6 +3,7 @@
 # runs against fakes (docker, k3d, ip, id, getent, sudo) on PATH that keep their state in
 # files under a temporary directory and log every call, so it needs neither Docker, k3d,
 # root nor Linux.
+# shellcheck disable=SC2030,SC2031 # the helpers deliberately set state inside subshells
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tests/lib.sh
@@ -447,5 +448,76 @@ state() { (
 [[ "$(state 'alice sudo' 'bob')" == absent ]] || fail "docker_group_state: absent"
 [[ "$(state 'alice sudo' 'alicex')" == absent ]] || fail "docker_group_state: a prefix is not membership"
 [[ "$(state 'alice sudo' 'bob' bob)" == pending ]] || fail "docker_group_state: explicit USER"
+
+# --- verify wiring.
+V="$ROOT/script/verify"
+assert_match 'check "Docker usable as ' "$V"
+assert_match 'check "container substrate"' "$V"
+assert_match 'check "single container runtime" single_container_runtime' "$V"
+# shellcheck disable=SC2016 # literal text of verify, not an expansion
+assert_match 'docker-substrate" --profiles "\$profiles" --verify' "$V"
+assert_match 'runtime-docker' "$V"
+# shellcheck disable=SC2016 # literal text of verify, not an expansion
+assert_match '\[\[ "\$target" == wsl \]\]' "$V"
+
+# --- single_container_runtime and docker_usable, from common.sh.
+mkdir -p "$tmp/scr"
+# A fake docker whose `context show` answers $FAKE_CONTEXT (default: default).
+mkdir -p "$tmp/ctxbin"
+cat >"$tmp/ctxbin/docker" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$1 $2" == "context show" ]]; then
+  echo "${FAKE_CONTEXT:-default}"
+  exit 0
+fi
+[[ -z "${FAKE_DOCKER_FAIL:-}" || "$1" != "$FAKE_DOCKER_FAIL" ]] || exit 1
+exit 0
+FAKE
+chmod +x "$tmp/ctxbin/docker"
+printf '#!/usr/bin/env bash\necho abc123def456\n' >"$tmp/scr/wslc-busy"
+printf '#!/usr/bin/env bash\n' >"$tmp/scr/wslc-idle"
+chmod +x "$tmp/scr/wslc-busy" "$tmp/scr/wslc-idle"
+scr() { ( # scr [VAR=VALUE...]: run single_container_runtime in a clean environment
+  unset DOCKER_HOST
+  export PATH="$tmp/ctxbin:$PATH" DOCKER_DESKTOP_MARKER="$tmp/scr/no-marker" WSLC_EXE="$tmp/scr/wslc-idle"
+  for kv in "$@"; do export "${kv?}"; done
+  # shellcheck source=script/lib/common.sh
+  source "$ROOT/script/lib/common.sh"
+  single_container_runtime 2>&1
+); }
+scr >/dev/null || fail "single_container_runtime: a clean machine must pass"
+touch "$tmp/scr/marker"
+out="$(scr DOCKER_DESKTOP_MARKER="$tmp/scr/marker")" && fail "Docker Desktop marker must fail"
+[[ "$out" == *"Docker Desktop"* ]] || fail "marker message must name Docker Desktop: $out"
+scr DOCKER_HOST=tcp://x >/dev/null && fail "DOCKER_HOST=tcp://x must fail"
+scr DOCKER_HOST=unix:///var/run/docker.sock >/dev/null || fail "the default DOCKER_HOST must pass"
+scr FAKE_CONTEXT=desktop-linux >/dev/null && fail "a non-default docker context must fail"
+out="$(scr WSLC_EXE="$tmp/scr/wslc-busy")" && fail "running wslc containers must fail"
+[[ "$out" == *wslc* ]] || fail "wslc message must name wslc: $out"
+scr WSLC_EXE="$tmp/scr/wslc-idle" >/dev/null || fail "an idle wslc must pass"
+scr WSLC_EXE="$tmp/scr/missing" >/dev/null || fail "a missing wslc must pass"
+
+du() { ( # du [VAR=VALUE...] STATE: run docker_usable with the group state forced
+  export PATH="$tmp/ctxbin:$bin:$PATH" FAKE_GROUPS='alice docker' FAKE_MEMBERS='' FAKE_LOG="$tmp/du.log"
+  for kv in "$@"; do export "${kv?}"; done
+  # shellcheck source=script/lib/common.sh
+  source "$ROOT/script/lib/common.sh"
+  docker_usable 2>&1
+); }
+du >/dev/null || fail "docker_usable: all three commands succeed"
+du FAKE_DOCKER_FAIL=buildx >/dev/null && fail "docker_usable: a failing buildx must fail"
+out="$(du FAKE_GROUPS='alice sudo' FAKE_MEMBERS=alice)" || fail "docker_usable: pending with working commands must pass"
+[[ "$out" == *"docker group membership is pending; it takes effect in the next session."* ]] ||
+  fail "docker_usable: pending message missing: $out"
+cat >"$tmp/ctxbin/sudo" <<'FAKE'
+#!/usr/bin/env bash
+echo "sudo: a password is required" >&2
+exit 1
+FAKE
+chmod +x "$tmp/ctxbin/sudo"
+out="$(du FAKE_GROUPS='alice sudo' FAKE_MEMBERS=alice)" || fail "docker_usable: refused sudo -n must pass"
+[[ "$out" == *"not checked: needs sudo (run verify from a new session)"* ]] ||
+  fail "docker_usable: not-checked message missing: $out"
+rm "$tmp/ctxbin/sudo"
 
 echo 'docker-substrate tests passed.'

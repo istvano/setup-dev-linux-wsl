@@ -271,7 +271,7 @@ if command -v chezmoi >/dev/null 2>&1; then
   cp "$B" "$rerun_tree/bootstrap"
   cp -R "$ROOT/script/lib" "$rerun_tree/script/lib"
   cp -R "$ROOT/chezmoi" "$rerun_tree/chezmoi"
-  for stub in apt-base apt-vendor docker-setup install-homebrew packages verify; do
+  for stub in apt-base apt-vendor docker-setup docker-substrate install-homebrew packages verify; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$rerun_tree/script/$stub"
     chmod +x "$rerun_tree/script/$stub"
   done
@@ -400,6 +400,8 @@ for pattern in \
   'run_step .*script/install-homebrew' \
   'run_step .*script/packages' \
   'apply_chezmoi$' \
+  'run_step "container substrate"' \
+  'Plan only: nothing was changed' \
   'run_step .*script/verify'; do
   n="$(line_of "$pattern")"
   ((n > prev)) || {
@@ -408,6 +410,9 @@ for pattern in \
   }
   prev="$n"
 done
+
+# shellcheck disable=SC2016 # literal text of the bootstrap, not an expansion
+assert_match 'run_step "container substrate" "\$ROOT/script/docker-substrate" --profiles "\$profiles"' "$B"
 
 # --- Static: the properties the brief and rulings require.
 assert_match 'chezmoi init --source|"init" --source|init --source' "$B"
