@@ -26,16 +26,12 @@ record owned by the operator. Follow-up:
       Toolkit, linux target) exists; done when an eGPU present and absent are both
       handled.
 
-## Milestone 4
-
-- [ ] L5: managed agent policy, including the `mcp/` catalogue. Claude Code installs
-      from Anthropic's apt repository (`ai-agents`, ADR-016); done when the agents run
-      with policy applied.
-
 ## Milestone 5
 
 - [ ] L6: `update-report` and `test-install`. Done when a throwaway distro install
       passes.
+- [ ] L6 addition: `update-report` covers the MCP catalogue pins in `mcp/catalogue.json`
+      (the Mac's already does).
 - [ ] W7 (both repositories): the LM Studio bridge, `local-llm` profile (spec 8.2).
 
 ## Milestone 1 follow-ups

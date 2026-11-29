@@ -500,3 +500,62 @@ Rejected: Docker Desktop (a second endpoint, Windows-side state, licensing); a l
 `daemon.json` (breaks inter-container and Windows access for no exposure the NAT does
 not already cover); editing `wsl.conf` to drop the Windows PATH (the operator keeps it);
 a service with data in the substrate (ADR-010).
+
+## ADR-019: Agent policy: the Mac's MCP catalogue for Claude Code and Codex
+
+Status: accepted, 2026-11-29. Closes L5.
+
+1. **One catalogue, three copies.** `mcp/catalogue.json` is setup-dev-mac's approved MCP
+   set (its ADR-029): `context7`, `fetch`, `git`, `sequential-thinking`, `atlassian`,
+   `slack`, each an exact command with a pinned version. The Mac's
+   `mcp/managed-settings.json` and setup-dev-win's copy carry the same commands. No
+   repository can see another, so a pin bump is made by hand in all three (OPERATIONS).
+   Each repository's test asserts its own catalogue is pinned and well-formed.
+2. **`script/agent-policy --profiles CSV [--check]`** renders the catalogue for each agent
+   and installs what differs. `ai-agents` selected: `/etc/claude-code/managed-settings.json`.
+   `dev` selected: `/etc/codex/requirements.toml`. Neither: nothing to do. Bootstrap runs it
+   as step "agent policy" after "Homebrew packages"; `./script/verify` runs `--check`,
+   which needs no sudo and changes nothing.
+3. **Claude Code file.** Exactly the Mac's three keys in the Mac's format:
+   `allowManagedMcpServersOnly: true`, `allowedMcpServers` (one `serverCommand` per server,
+   in catalogue order) and `deniedMcpServers: []`. It is byte for byte the Mac's file.
+   `wslInheritsWindowsSettings` is not written: Claude Code honours it only from a Windows
+   admin source.
+4. **Codex file.** `requirements.toml`'s `[mcp_servers.<name>]` is an allowlist on name and
+   identity; a configured server not listed, or whose identity differs, is disabled. Each
+   server is written as the matcher table `[mcp_servers.<name>.identity.command]` with an
+   exact `executable` and `args` as an ordered list of `exact` matchers, one per argument
+   (OpenAI: "The executable, argument count, and argument order must match."). The
+   string form of `identity.command` is never written: it ignores the arguments, so it
+   would allow any version of the package. An `[mcp_servers]` header is always written, so
+   an emptied catalogue disables every server instead of removing the allowlist. Source:
+   the Codex config reference and managed-configuration pages, now served from
+   learn.chatgpt.com (read 2026-11-29); the header of `script/agent-policy` quotes them.
+5. **Safe installation.** The catalogue is validated first (pinning rules of the Mac's
+   `tests/mcp-policy.sh`), both renders are parsed back (json, tomllib) and compared with
+   the catalogue before anything is installed: a managed settings file that does not parse
+   makes Claude Code refuse to start. Files are `0644 root:root`; a differing existing file
+   is copied to `<file>.backup.<UTC timestamp>` first; nothing is ever deleted. It needs
+   python3 3.11+ (standard library only), which is why `python3` is in `apt/base.list`.
+6. **WSL.** Here `/etc` is root-writable by the operator, so the files are a fallback; the
+   real control for Claude Code in `dev` is setup-dev-win's Windows policy,
+   `C:\Program Files\ClaudeCode\managed-settings.json` with `wslInheritsWindowsSettings:
+   true`. With that set, Claude Code reads `/etc/claude-code` only when no Windows admin
+   document is present, so on a machine with the Windows policy the Linux file is inert for
+   Claude Code. `./script/verify --target wsl` prints an INFO line saying whether the
+   Windows file is seen at `/mnt/c/Program Files/ClaudeCode/managed-settings.json` and
+   mentions the key. It is a text match: it reports, it never enforces, and it is never
+   counted as a failure.
+7. **Version.** `wslInheritsWindowsSettings` appears in Claude Code's changelog under 2.1.118
+   ("WSL on Windows can now inherit Windows-side managed settings via the
+   `wslInheritsWindowsSettings` policy key"). Anthropic's settings reference does not state
+   a version for it. The apt-installed Claude Code is newer than that, but verify does not
+   check the installed version against it.
+8. **Policy bounds, the operator adds.** The policy allows catalogue servers only; it does
+   not install any. Servers are still added by `claude mcp add` and `~/.codex/config.toml`.
+   Codex matches the executable exactly, so a server configured with a full path to `npx` is
+   disabled; configure it as `npx`.
+
+Rejected: the Codex string-form `identity.command` (ignores arguments); a local copy of the
+Mac's file that is edited by hand (drifts); a shared repository for the catalogue (not
+justified for six servers); Linux-side enforcement on WSL (the operator owns `/etc`).
