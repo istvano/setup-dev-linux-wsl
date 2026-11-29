@@ -7,13 +7,18 @@ phasing (section 9).
 
 ## Milestone 2
 
-- [ ] L3 acceptance, by hand on a fresh `dev` distro (ADR-018; the code is done and
-      tested with fakes only). Checklist in docs/OPERATIONS.md, "L3 acceptance":
-      Docker through the bootstrap handoff, `docker compose up` of a two-service
-      example, Windows reaches a published port at `localhost:<port>`, a k3d cluster
-      from a `k3d.yaml` using `k3d-lan` and `shared-registry`, `./script/verify` all
-      green. Also confirm `single_container_runtime` reports a running `wslc` container:
-      start one with `wslc.exe run -d ...`, check verify fails, remove it.
+Milestone 2 (L3, ADR-018) is built and was accepted by hand on the operator's `dev`
+distro on 2026-11-29: Docker without sudo in a new tab, a two-service `docker compose`,
+a published port reached from Windows at `localhost`, a k3d cluster on `k3d-lan` pulling
+from `shared-registry`, `./script/verify` all green, `single container runtime` failing
+on a running `wslc` container and passing after it was removed, and the buildx builder
+record owned by the operator. Follow-up:
+
+- [ ] `script/verify` prompts for the SSH key's passphrase: the identity check signs a
+      test commit with `~/.ssh/id_ed25519`, so a passphrase-protected key with no agent
+      holding it stops a read-only verify at a prompt (seen during L3 acceptance). Decide
+      between skipping the signing test with a note when the key is encrypted and no
+      agent holds it, and documenting `ssh-add` before verify.
 
 ## Milestone 3
 
