@@ -170,8 +170,9 @@ As on the Mac, pin the k3s image to the production minor version and set non-def
 cluster); check for VPN collisions with `ip -4 route` first.
 
 Existing machines: run `./bootstrap apply --add-profiles runtime-docker` once (on the
-`dev` distro). To see whether the profile is already recorded:
-`chezmoi data | grep -A8 profiles`.
+`dev` distro). Until then every `./bootstrap plan` and `apply` logs one line saying the
+recorded profiles do not include runtime-docker. To see whether the profile is already
+recorded: `chezmoi data | grep -A8 profiles`.
 
 ### L3 acceptance (by hand)
 

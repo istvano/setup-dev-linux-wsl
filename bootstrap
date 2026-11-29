@@ -219,6 +219,10 @@ reconcile_with_chezmoi_data() {
   require_target_profiles
   recorded=1
   log "Using the profiles, shell and identity recorded in $CHEZMOI_CONFIG."
+  # profiles holds the record plus --add-profiles, so this is "recorded without it and
+  # not being added now": a machine set up before runtime-docker became a default.
+  [[ ",$profiles," == *,runtime-docker,* ]] ||
+    log "This machine's recorded profiles do not include runtime-docker (a default since ADR-018). To add Docker: ./bootstrap apply --add-profiles runtime-docker"
 }
 reconcile_with_chezmoi_data
 
@@ -385,9 +389,9 @@ run_step "Homebrew" "$ROOT/script/install-homebrew"
 activate_homebrew || [[ "$command_name" == plan ]] || die "Homebrew did not activate after install."
 run_step "Homebrew packages" "$ROOT/script/packages" --profiles "$profiles" --shell "$shell_choice"
 apply_chezmoi
-# After chezmoi so a freshly applied ~/.docker is in place; the substrate needs the
-# daemon (Docker Engine step) and only acts when runtime-docker is selected. Plan runs
-# its --check.
+# Last before verify: the substrate needs the daemon (Docker Engine step), k3d from the
+# Homebrew packages step for its registry, and Homebrew on PATH (activated above) to find
+# k3d. It only acts when runtime-docker is selected. Plan runs its --check.
 run_step "container substrate" "$ROOT/script/docker-substrate" --profiles "$profiles"
 if [[ "$command_name" == plan ]]; then
   log "Plan only: nothing was changed. verify runs at the end of apply."

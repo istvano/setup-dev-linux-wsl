@@ -181,6 +181,12 @@ if command -v chezmoi >/dev/null 2>&1; then
     echo "plan --add-profiles must not change the recorded config" >&2
     exit 1
   }
+  # A record without runtime-docker gets one hint line, unless --add-profiles adds it.
+  hint="This machine's recorded profiles do not include runtime-docker (a default since ADR-018). To add Docker: ./bootstrap apply --add-profiles runtime-docker"
+  [[ "$add_out" != *"$hint"* ]] || {
+    printf 'adding runtime-docker must not print the runtime-docker hint, got: %s\n' "$add_out" >&2
+    exit 1
+  }
   # (b) merge_profiles keeps the recorded order and appends only what is new.
   eval "$(sed -n '/^merge_profiles() {/,/^}/p' "$B")"
   [[ "$(merge_profiles core,dev,ai-agents runtime-docker,core)" == core,dev,ai-agents,runtime-docker ]] || {
@@ -254,6 +260,10 @@ if command -v chezmoi >/dev/null 2>&1; then
   add_out="$(add_bs plain plan --add-profiles dev 2>&1 || true)"
   [[ "$add_out" == *"Profiles already include dev; nothing to record."* ]] || {
     printf 'expected the nothing-to-record message, got: %s\n' "$add_out" >&2
+    exit 1
+  }
+  [[ "$(grep -cF "$hint" <<<"$add_out")" -eq 1 ]] || {
+    printf 'a record without runtime-docker must print the hint once, got: %s\n' "$add_out" >&2
     exit 1
   }
   rm -rf "$add_home" "$rec_dir"
