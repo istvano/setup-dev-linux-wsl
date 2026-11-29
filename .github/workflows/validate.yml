@@ -52,6 +52,9 @@ jobs:
     # stop testing the release as it actually ships. tests/placement-policy.sh pins
     # the tag so it cannot drift to another release.
     container: ubuntu:26.04
+    # runtime-docker is a default, but dockerd needs systemd and this container has no systemd; Docker is covered by tests/docker-setup.sh and tests/docker-substrate.sh.
+    # Every bootstrap apply below passes the same explicit --profiles: bootstrap
+    # refuses a list that differs from the one recorded by the first apply.
     timeout-minutes: 90
     defaults:
       run:
@@ -83,7 +86,7 @@ jobs:
           sudo -u dev -H bash -lc '
             set -Eeuo pipefail
             cd ~/setup-dev-linux-wsl
-            CI=1 ./bootstrap apply --target linux --non-interactive \
+            CI=1 ./bootstrap apply --target linux --non-interactive --profiles core,dev,security,kubernetes,backup \
               --git-name CI --git-email ci@example.invalid
           '
       - name: Backup of the seeded gitconfig exists
@@ -151,13 +154,13 @@ jobs:
               -o -name "*.backup.*" -print | sort >~/.ci-state/backups
           '
       # The recorded chezmoi data is the source of truth on a re-run, so the second
-      # apply needs no identity or profile flags.
+      # apply needs no identity flags; --profiles repeats the recorded list.
       - name: Second apply
         run: |
           sudo -u dev -H bash -lc '
             set -Eeuo pipefail
             cd ~/setup-dev-linux-wsl
-            CI=1 ./bootstrap apply --target linux --non-interactive
+            CI=1 ./bootstrap apply --target linux --non-interactive --profiles core,dev,security,kubernetes,backup
           '
       - name: Idempotency
         run: |
@@ -212,7 +215,7 @@ jobs:
             sed -i "s/^gitName = .*/gitName = \"CI, Bot\"/" "$cfg"
             grep -qxF "gitName = \"CI, Bot\"" "$cfg"
             cd ~/setup-dev-linux-wsl
-            CI=1 ./bootstrap apply --target linux --non-interactive
+            CI=1 ./bootstrap apply --target linux --non-interactive --profiles core,dev,security,kubernetes,backup
             name="$(git config --global user.name)"
             [[ "$name" == "CI, Bot" ]] || {
               echo "user.name after the re-run is \"$name\", expected \"CI, Bot\"" >&2

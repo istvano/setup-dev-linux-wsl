@@ -482,4 +482,17 @@ for optin in security-scan cloud cloud-aws cloud-azure docs; do
   assert_match "--profiles core,dev,security,kubernetes,backup,productivity-extra,.*$optin" "$ROOT/.github/workflows/validate.yml"
 done
 
+# The provisioning job is a plain ubuntu:26.04 container with no systemd, so it must
+# keep runtime-docker (a default) out of every apply by passing an explicit list. All
+# applies pass the same list: bootstrap refuses a --profiles that differs from the
+# recorded one.
+workflow="$ROOT/.github/workflows/validate.yml"
+assert_match 'no systemd' "$workflow"
+apply_total="$(grep -c '\./bootstrap apply' "$workflow" || true)"
+apply_listed="$(grep '\./bootstrap apply' "$workflow" | grep -cE -- '--profiles core,dev,security,kubernetes,backup( |$)' || true)"
+if ((apply_total < 3)) || [[ "$apply_total" != "$apply_listed" ]]; then
+  printf 'Every CI ./bootstrap apply needs --profiles core,dev,security,kubernetes,backup (%s of %s have it).\n' "$apply_listed" "$apply_total" >&2
+  exit 1
+fi
+
 echo 'placement-policy: OK'

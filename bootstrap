@@ -6,7 +6,7 @@
 #
 # Options:
 #   --target wsl|linux      must match the detected machine (default: detected)
-#   --profiles CSV          profile list (default: core,dev,security,kubernetes,backup)
+#   --profiles CSV          profile list (default: core,dev,security,kubernetes,backup,runtime-docker)
 #   --shell zsh|fish        interactive shell (default: zsh)
 #   --non-interactive       never prompt; requires --git-name and --git-email
 #   --git-name NAME         git user.name (chezmoi prompt "Git user.name")
