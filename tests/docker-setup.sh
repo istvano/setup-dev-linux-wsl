@@ -14,7 +14,12 @@ fail() {
 SCRIPT="$ROOT/script/docker-setup"
 [[ -x "$SCRIPT" ]] || fail "script/docker-setup is missing or not executable"
 
-refute_match 'curl|wget|\| *(ba)?sh|--purge|\bpurge\b|docker\.sock' "$SCRIPT"
+# docker\.sock\b is the socket path; the docker.socket unit, which the TCP-listener check
+# reads, is not it.
+NO_TOUCH='curl|wget|\| *(ba)?sh|--purge|\bpurge\b|docker\.sock\b'
+refute_match "$NO_TOUCH" "$SCRIPT"
+grep -qE "$NO_TOUCH" <<<'chmod 666 /var/run/docker.sock' || fail "the guard must still catch docker.sock"
+! grep -qE "$NO_TOUCH" <<<'systemctl cat docker.socket' || fail "the guard must not flag the docker.socket unit"
 assert_match 'docker conflicts' "$ROOT/bootstrap"
 
 tmp="$(mktemp -d)"
@@ -53,7 +58,13 @@ case "$1" in
   is-active) [[ -e "$FAKE_STATE/active" ]] ;;
   enable) touch "$FAKE_STATE/enabled" "$FAKE_STATE/active" ;;
   restart) ;;
-  cat) cat "$FAKE_STATE/unit" 2>/dev/null || exit 1 ;;
+  cat) # docker.socket from FAKE_STATE/socket, docker (the service) from FAKE_STATE/unit
+    if [[ "${2:-}" == docker.socket ]]; then
+      cat "$FAKE_STATE/socket" 2>/dev/null || exit 1
+    else
+      cat "$FAKE_STATE/unit" 2>/dev/null || exit 1
+    fi
+    ;;
   *) exit 2 ;;
 esac
 FAKE
@@ -319,6 +330,25 @@ run --profiles "$PROF" --check
 rm "$tmp/state/unit"
 run --profiles "$PROF" --check
 [[ "$STATUS" -eq 0 ]] || fail "no listener, all in place: $OUT"
+# Socket activation: docker.socket's ListenStream= values that are not absolute paths (a
+# port, host:port or [addr]:port) are TCP listeners too. A path and an empty reset are not.
+printf '# /usr/lib/systemd/system/docker.socket\n[Socket]\nListenStream=/run/docker.sock\n' >"$tmp/state/socket"
+run --profiles "$PROF" --check
+[[ "$STATUS" -eq 0 ]] || fail "a unix-socket docker.socket is not a tcp listener: $OUT"
+for listen in 2375 0.0.0.0:2375 '[::]:2376'; do
+  printf '[Socket]\nListenStream=\nListenStream=/run/docker.sock\nListenStream=%s\n' "$listen" >"$tmp/state/socket"
+  run --profiles "$PROF" --check
+  [[ "$STATUS" -eq 1 && "$OUT" == *"drift: dockerd listens on tcp://$listen; remove it (no TCP listener)"* ]] ||
+    fail "docker.socket ListenStream=$listen must be drift: $OUT"
+  [[ "$(grep -c 'listens on' <<<"$OUT")" -eq 1 ]] || fail "only ListenStream=$listen is a tcp listener: $OUT"
+  run --profiles "$PROF"
+  [[ "$STATUS" -ne 0 && "$OUT" == *"tcp://$listen"* ]] || fail "apply must refuse docker.socket ListenStream=$listen: $OUT"
+done
+# An empty ListenStream= clears the values before it, as systemd does.
+printf '[Socket]\nListenStream=2375\nListenStream=\nListenStream=/run/docker.sock\n' >"$tmp/state/socket"
+run --profiles "$PROF" --check
+[[ "$STATUS" -eq 0 ]] || fail "a ListenStream= reset must clear the earlier tcp value: $OUT"
+rm "$tmp/state/socket"
 
 # The WSL group warning names the terminate step.
 fresh

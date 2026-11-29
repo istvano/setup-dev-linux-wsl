@@ -459,7 +459,9 @@ Status: accepted, 2026-11-29. Narrows spec sections 7.6 and 7.7 and amends ADR-0
    the other one, stops with the exact `update-alternatives --set` command; it never switches
    it. `--check` prints `note: iptables not checked: sudo needs a password (run 'sudo -v'
    first)` rather than reporting drift when sudo would prompt; `./script/verify` shows
-   that note under the check's `[OK]` line. A `tcp://` daemon listener is refused.
+   that note under the check's `[OK]` line. A TCP daemon listener is refused: a
+   `tcp://` entry in `daemon.json` `hosts` or the unit's `ExecStart`, or a
+   `ListenStream=` in `docker.socket` that is not a path (socket activation).
 6. **The container substrate** (`script/docker-substrate`, run by bootstrap after
    chezmoi) is setup-dev-mac's ADR-037 without the VM, stateless objects only: network
    `k3d-lan` on `172.30.0.0/16`, registry `shared-registry` (container

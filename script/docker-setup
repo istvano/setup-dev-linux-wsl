@@ -25,7 +25,8 @@
 # backend must work on this kernel (`sudo iptables -L -n`); when it does not and the other
 # backend does, the script stops and prints the `update-alternatives --set` command for the
 # operator, it never switches the backend itself. And dockerd must not listen on TCP, whether
-# configured as "hosts" in daemon.json or as a -H tcp:// flag in the unit's ExecStart.
+# configured as "hosts" in daemon.json, as a -H tcp:// flag in the unit's ExecStart, or as
+# a network ListenStream= in docker.socket.
 # --check probes iptables with `sudo -n`, which never prompts for a password.
 #
 # Test-only overrides; do not set in normal use: DOCKER_DAEMON_JSON, DOCKER_SETUP_USER.
@@ -134,8 +135,11 @@ iptables_backend() {
   basename "$value"
 }
 
-# daemon_tcp_endpoints: each tcp:// endpoint in daemon.json "hosts" or in the docker
-# unit's ExecStart lines; nothing when there is none.
+# daemon_tcp_endpoints: each tcp:// endpoint in daemon.json "hosts", in the docker unit's
+# ExecStart lines, or in docker.socket's ListenStream= values (socket activation); nothing
+# when there is none. A ListenStream= that is not an absolute path (a port, host:port or
+# [addr]:port) is a TCP listener and is printed as tcp://<value>; an empty one clears
+# the values before it, as systemd does.
 daemon_tcp_endpoints() {
   if [[ -f "$DAEMON_JSON" ]]; then
     if command_exists python3; then
@@ -156,6 +160,14 @@ PY
     fi
   fi
   systemctl cat docker 2>/dev/null | grep -E '^[[:space:]]*ExecStart=' | grep -oE 'tcp://[^[:space:]]+' || true
+  systemctl cat docker.socket 2>/dev/null | awk '
+    /^[[:space:]]*ListenStream[[:space:]]*=/ {
+      v = substr($0, index($0, "=") + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      if (v == "") n = 0
+      else if (v !~ /^\//) tcp[++n] = "tcp://" v
+    }
+    END { for (i = 1; i <= n; i++) print tcp[i] }' || true
 }
 
 dockerd_enabled() { systemctl is-enabled --quiet docker 2>/dev/null; }
