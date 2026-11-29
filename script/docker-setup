@@ -21,6 +21,13 @@
 # below exactly. Any other daemon.json is first copied to
 # daemon.json.backup.<UTC timestamp>, then replaced.
 #
+# Two further checks guard Docker's networking and its attack surface. The iptables
+# backend must work on this kernel (`sudo iptables -L -n`); when it does not and the other
+# backend does, the script stops and prints the `update-alternatives --set` command for the
+# operator, it never switches the backend itself. And dockerd must not listen on TCP, whether
+# configured as "hosts" in daemon.json or as a -H tcp:// flag in the unit's ExecStart.
+# --check probes iptables with `sudo -n`, which never prompts for a password.
+#
 # Test-only overrides; do not set in normal use: DOCKER_DAEMON_JSON, DOCKER_SETUP_USER.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -102,6 +109,49 @@ PY
   fi
 }
 
+# iptables_works: 0 when the current iptables backend can list rules. --check uses
+# `sudo -n` so it never prompts.
+iptables_works() {
+  local s=(sudo)
+  ((check)) && s+=(-n)
+  "${s[@]}" iptables -L -n >/dev/null 2>&1
+}
+
+# iptables_backend: the current backend's binary name. update-alternatives prints nothing
+# when iptables is not registered, which on Ubuntu means the default, iptables-nft.
+iptables_backend() {
+  local value=""
+  if command_exists update-alternatives; then
+    value="$(update-alternatives --query iptables 2>/dev/null | awk '/^Value:/ {print $2; exit}' || true)"
+  fi
+  [[ -n "$value" ]] || value=/usr/sbin/iptables-nft
+  basename "$value"
+}
+
+# daemon_tcp_endpoints: each tcp:// endpoint in daemon.json "hosts" or in the docker
+# unit's ExecStart lines; nothing when there is none.
+daemon_tcp_endpoints() {
+  if [[ -f "$DAEMON_JSON" ]]; then
+    if command_exists python3; then
+      python3 - "$DAEMON_JSON" <<'PY' || true
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        data = json.load(f)
+except (OSError, ValueError):
+    sys.exit(0)
+hosts = data.get("hosts", []) if isinstance(data, dict) else []
+for h in hosts if isinstance(hosts, list) else []:
+    if isinstance(h, str) and h.startswith("tcp://"):
+        print(h)
+PY
+    else
+      grep -oE 'tcp://[^",[:space:]]+' "$DAEMON_JSON" || true
+    fi
+  fi
+  systemctl cat docker 2>/dev/null | grep -E '^[[:space:]]*ExecStart=' | grep -oE 'tcp://[^[:space:]]+' || true
+}
+
 dockerd_enabled() { systemctl is-enabled --quiet docker 2>/dev/null; }
 dockerd_active() { systemctl is-active --quiet docker 2>/dev/null; }
 
@@ -116,6 +166,17 @@ if ((check)); then
       printf 'drift: %s is missing, invalid, or its log-driver is not local (expected %s)\n' "$DAEMON_JSON" "$DAEMON_JSON_CONTENT"
       drift=1
     }
+    if ! command_exists iptables; then
+      printf 'drift: iptables is not installed\n'
+      drift=1
+    elif ! iptables_works; then
+      printf 'drift: iptables (%s) does not work on this kernel\n' "$(iptables_backend)"
+      drift=1
+    fi
+    while IFS= read -r endpoint; do
+      printf 'drift: dockerd listens on %s; remove it (no TCP listener)\n' "$endpoint"
+      drift=1
+    done < <(daemon_tcp_endpoints)
     dockerd_enabled || {
       printf 'drift: docker.service is not enabled\n'
       drift=1
@@ -169,6 +230,20 @@ else
   restart=1
 fi
 
+# Docker needs a working iptables backend and must not listen on TCP; stop before enabling.
+command_exists iptables || die "iptables is not installed; docker-ce depends on it. Re-run ./bootstrap apply."
+if ! iptables_works; then
+  current="$(iptables_backend)"
+  if [[ "$current" == iptables-nft ]]; then other=iptables-legacy; else other=iptables-nft; fi
+  if command_exists "$other" && sudo "$other" -L -n >/dev/null 2>&1; then
+    die "iptables ($current) does not work on this kernel; $other does. Switch it, then re-run: sudo update-alternatives --set iptables /usr/sbin/$other"
+  fi
+  die "Neither iptables-nft nor iptables-legacy works on this kernel; Docker cannot set up its networks."
+fi
+while IFS= read -r endpoint; do
+  die "dockerd listens on $endpoint; remove it (no TCP listener)"
+done < <(daemon_tcp_endpoints)
+
 if dockerd_active && ((restart)); then
   log "Restarting docker so the new daemon.json applies (running containers stop)."
   sudo systemctl restart docker
@@ -182,5 +257,9 @@ if in_docker_group; then
 else
   getent group docker >/dev/null || die "The docker group does not exist; run script/apt-vendor first (docker-ce creates it)."
   sudo usermod -aG docker "$user"
-  warn "Added $user to the docker group. It takes effect at your next login. Membership is root-equivalent: anyone in the group can mount the host filesystem into a container."
+  group_warning="Added $user to the docker group. It takes effect at your next login. Membership is root-equivalent: anyone in the group can mount the host filesystem into a container."
+  if [[ "$(detect_target)" == wsl ]]; then
+    group_warning+=" Open a new terminal tab; if docker still says permission denied, run 'wsl --terminate ${WSL_DISTRO_NAME:-dev}' from Windows."
+  fi
+  warn "$group_warning"
 fi

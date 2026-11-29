@@ -25,6 +25,7 @@ mkdir -p "$bin"
 cat >"$bin/sudo" <<'FAKE'
 #!/usr/bin/env bash
 printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
+[[ "${1:-}" == -n ]] && shift
 exec "$@"
 FAKE
 # apt-get remove -y PKG...: forget the packages for the fake dpkg-query.
@@ -49,8 +50,23 @@ case "$1" in
   is-active) [[ -e "$FAKE_STATE/active" ]] ;;
   enable) touch "$FAKE_STATE/enabled" "$FAKE_STATE/active" ;;
   restart) ;;
+  cat) cat "$FAKE_STATE/unit" 2>/dev/null || exit 1 ;;
   *) exit 2 ;;
 esac
+FAKE
+# iptables backends: marker files in FAKE_STATE make one fail. The default is that all work.
+for ipt in iptables iptables-legacy iptables-nft; do
+  cat >"$bin/$ipt" <<FAKE
+#!/usr/bin/env bash
+[[ ! -e "\$FAKE_STATE/$ipt.fail" ]]
+FAKE
+done
+# update-alternatives --query iptables: prints the Value: line from a state file, else nothing.
+cat >"$bin/update-alternatives" <<'FAKE'
+#!/usr/bin/env bash
+printf 'update-alternatives %s\n' "$*" >>"$FAKE_LOG.ua"
+[[ "$1" == --query ]] && cat "$FAKE_STATE/alternatives" 2>/dev/null
+exit 0
 FAKE
 cat >"$bin/getent" <<'FAKE'
 #!/usr/bin/env bash
@@ -79,7 +95,8 @@ run() {
       DOCKER_DAEMON_JSON="$tmp/etc/docker/daemon.json" DOCKER_SETUP_USER=alice "$SCRIPT" "$@" 2>&1
   )" || STATUS=$?
 }
-sudo_calls() { grep -c '^sudo ' "$LOG" || true; }
+# Counts sudo calls except the read-only iptables probe, which --check makes as `sudo -n`.
+sudo_calls() { grep '^sudo ' "$LOG" | grep -vc 'iptables -L' || true; }
 JSON='{"log-driver": "local"}'
 PROF=core,runtime-docker
 
@@ -206,5 +223,99 @@ checkend="$(grep -n -F '  exit "$drift"' "$SCRIPT" | cut -d: -f1)"
 firstsudo="$(grep -n 'sudo ' "$SCRIPT" | grep -v '^[0-9]*:#' | head -n1 | cut -d: -f1)"
 [[ -n "$guard" && -n "$checkend" && -n "$firstsudo" && "$checkend" -lt "$guard" && "$guard" -lt "$firstsudo" ]] ||
   fail "require_not_root must follow the --check branch and precede the first sudo call"
+
+# iptables backend. The fakes come from the happy path above: all backends work.
+alt_nft='Value: /usr/sbin/iptables-nft'
+fresh
+printf '%s\n' "$alt_nft" >"$tmp/state/alternatives"
+touch "$tmp/state/iptables.fail"
+run --profiles "$PROF"
+[[ "$STATUS" -ne 0 && "$OUT" == *'sudo update-alternatives --set iptables /usr/sbin/iptables-legacy'* ]] ||
+  fail "a broken nft backend must name the legacy switch: $OUT"
+refute_match 'update-alternatives --set|systemctl enable' "$LOG"
+[[ ! -e "$tmp/state/enabled" ]] || fail "docker must not be enabled when iptables is broken"
+run --profiles "$PROF" --check
+[[ "$STATUS" -eq 1 && "$OUT" == *'drift: iptables (iptables-nft) does not work on this kernel'* ]] ||
+  fail "--check should flag the broken backend: $OUT"
+
+# An empty alternatives answer means nft (Ubuntu's default).
+fresh
+touch "$tmp/state/iptables.fail"
+run --profiles "$PROF"
+[[ "$STATUS" -ne 0 && "$OUT" == *'/usr/sbin/iptables-legacy'* ]] || fail "empty alternatives should mean nft: $OUT"
+
+# Current backend legacy and broken: the other one is nft.
+fresh
+printf 'Value: /usr/sbin/iptables-legacy\n' >"$tmp/state/alternatives"
+touch "$tmp/state/iptables.fail"
+run --profiles "$PROF"
+[[ "$STATUS" -ne 0 && "$OUT" == *'sudo update-alternatives --set iptables /usr/sbin/iptables-nft'* ]] ||
+  fail "a broken legacy backend must name the nft switch: $OUT"
+
+# Neither works.
+fresh
+touch "$tmp/state/iptables.fail" "$tmp/state/iptables-legacy.fail" "$tmp/state/iptables-nft.fail"
+run --profiles "$PROF"
+[[ "$STATUS" -ne 0 && "$OUT" == *'Neither iptables-nft nor iptables-legacy works'* ]] || fail "both broken: $OUT"
+refute_match 'systemctl enable' "$LOG"
+
+# No iptables binary at all: a PATH holding only the fakes bin minus iptables, and the tools
+# the script needs, so a real iptables on the test host cannot leak in.
+nobin="$tmp/nobin"
+mkdir -p "$nobin"
+for t in "$bin"/*; do [[ "${t##*/}" == iptables ]] || ln -sf "$t" "$nobin/"; done
+for t in bash env awk grep sed cat date mktemp dirname id rm cp mkdir tr cut head uname touch python3 install basename sort; do
+  p="$(command -v "$t" 2>/dev/null || true)"
+  [[ -z "$p" || "$p" != /* ]] || ln -sf "$p" "$nobin/$t"
+done
+fresh
+mkdir -p "$tmp/etc/docker"
+printf '%s\n' "$JSON" >"$tmp/etc/docker/daemon.json"
+noipt() {
+  STATUS=0
+  OUT="$(
+    PATH="$nobin" FAKE_LOG="$LOG" FAKE_INSTALLED="$tmp/installed" FAKE_STATE="$tmp/state" \
+      DOCKER_DAEMON_JSON="$tmp/etc/docker/daemon.json" DOCKER_SETUP_USER=alice "$SCRIPT" "$@" 2>&1
+  )" || STATUS=$?
+}
+noipt --profiles "$PROF"
+[[ "$STATUS" -ne 0 && "$OUT" == *'iptables is not installed'* && "$OUT" == *'./bootstrap apply'* ]] || fail "no iptables binary must stop apply: $OUT"
+noipt --profiles "$PROF" --check
+[[ "$STATUS" -eq 1 && "$OUT" == *'drift: iptables is not installed'* ]] || fail "--check without iptables: $OUT"
+
+# A TCP listener: in daemon.json, or in the unit's ExecStart.
+fresh
+mkdir -p "$tmp/etc/docker"
+printf '{"log-driver":"local","hosts":["tcp://0.0.0.0:2375"]}\n' >"$tmp/etc/docker/daemon.json"
+touch "$tmp/state/enabled" "$tmp/state/active"
+printf 'alice\n' >"$tmp/state/members"
+run --profiles "$PROF" --check
+[[ "$STATUS" -eq 1 && "$OUT" == *'listens on tcp://0.0.0.0:2375'* ]] || fail "daemon.json hosts tcp must be drift: $OUT"
+[[ "$OUT" != *'log-driver is not local'* ]] || fail "a hosts key must not break daemon_json_matches: $OUT"
+run --profiles "$PROF"
+[[ "$STATUS" -ne 0 && "$OUT" == *'tcp://0.0.0.0:2375'* ]] || fail "apply must refuse a tcp listener: $OUT"
+fresh
+mkdir -p "$tmp/etc/docker"
+printf '%s\n' "$JSON" >"$tmp/etc/docker/daemon.json"
+touch "$tmp/state/enabled" "$tmp/state/active"
+printf 'alice\n' >"$tmp/state/members"
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/dockerd -H fd:// -H tcp://127.0.0.1:2375\n' >"$tmp/state/unit"
+run --profiles "$PROF" --check
+[[ "$STATUS" -eq 1 && "$OUT" == *'tcp://127.0.0.1:2375'* ]] || fail "a unit tcp listener must be drift: $OUT"
+rm "$tmp/state/unit"
+run --profiles "$PROF" --check
+[[ "$STATUS" -eq 0 ]] || fail "no listener, all in place: $OUT"
+
+# The WSL group warning names the terminate step.
+fresh
+STATUS=0
+OUT="$(PATH="$bin:$PATH" FAKE_LOG="$LOG" FAKE_INSTALLED="$tmp/installed" FAKE_STATE="$tmp/state" WSL_DISTRO_NAME=dev \
+  DOCKER_DAEMON_JSON="$tmp/etc/docker/daemon.json" DOCKER_SETUP_USER=alice "$SCRIPT" --profiles "$PROF" 2>&1)" || STATUS=$?
+[[ "$STATUS" -eq 0 && "$OUT" == *"run 'wsl --terminate dev' from Windows."* ]] || fail "WSL group warning: $OUT"
+
+# update-alternatives --set appears in the script only inside a message (comments aside).
+while IFS= read -r line; do
+  [[ "$line" == *die* || "$line" == *printf* || "$line" == *echo* ]] || fail "update-alternatives --set outside a message: $line"
+done < <(grep -n 'update-alternatives --set' "$SCRIPT" | grep -v '^[0-9]*:#')
 
 echo 'docker-setup tests passed.'
