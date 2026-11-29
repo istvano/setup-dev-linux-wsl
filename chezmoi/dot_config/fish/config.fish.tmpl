@@ -41,6 +41,9 @@ fish_add_path -g $HOME/.local/bin
 if test -x /home/linuxbrew/.linuxbrew/bin/brew
     /home/linuxbrew/.linuxbrew/bin/brew shellenv fish | source
 end
+# CUDA toolkit (gpu-cuda, ADR-020): the same rule as .zshrc. -m moves an entry already on
+# PATH to the front instead of duplicating it, and fish_add_path skips a missing directory.
+test -d /usr/local/cuda/bin; and fish_add_path -gpm /usr/local/cuda/bin
 {{- if has "kubernetes" .profiles }}
 # krew installs kubectl plugins into ~/.krew/bin, and kubectl discovers plugins by scanning
 # PATH for `kubectl-*`. Without this, krew reports a successful install and the plugin still

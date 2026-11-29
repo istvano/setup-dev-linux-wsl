@@ -15,6 +15,11 @@
 # file does not depend on Homebrew having existed when chezmoi rendered it.
 {{ template "brew-shellenv" . }}
 
+# CUDA toolkit (gpu-cuda, ADR-020): nvcc lives in /usr/local/cuda/bin. Put first only where
+# the directory exists, and never twice when this file is sourced again. The fish file
+# carries the same rule; tests/placement-policy.sh checks both.
+[[ -d /usr/local/cuda/bin ]] && path=(/usr/local/cuda/bin ${path:#/usr/local/cuda/bin})
+
 {{ if has "kubernetes" .profiles }}
 # krew installs kubectl plugins into ~/.krew/bin, and kubectl finds plugins by scanning PATH
 # for `kubectl-*`. Without this entry krew works — you can install a plugin and it reports

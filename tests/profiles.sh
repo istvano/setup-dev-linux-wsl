@@ -58,7 +58,7 @@ done
 
 # The vendor-apt profiles are valid, and every profile apt/vendor.list names is valid
 # (script/apt-vendor does not validate names; bootstrap does).
-for profile in runtime-docker ai-agents cloud-gcp gpu-nvidia cloud-azure; do
+for profile in runtime-docker ai-agents cloud-gcp gpu-nvidia gpu-cuda cloud-azure; do
   validate_profiles "core,$profile" || fail "$profile must be a valid profile"
   [[ "$profile" == runtime-docker ]] ||
     [[ ",$DEFAULT_PROFILES," != *",$profile,"* ]] || fail "$profile must be opt-in"

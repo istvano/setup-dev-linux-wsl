@@ -57,12 +57,13 @@ with `--profiles`, for example
 | Profile | Gives you | Targets |
 |---|---|---|
 | `runtime-docker` | Docker Engine, buildx and compose, the container substrate | linux, wsl |
-| `gpu-nvidia` | NVIDIA Container Toolkit | linux only |
+| `gpu-nvidia` | NVIDIA Container Toolkit, Docker `--gpus` (needs runtime-docker) | linux, wsl |
+| `gpu-cuda` | CUDA toolkit from NVIDIA's repository, opt-in; no driver | linux, wsl |
 | `ai-agents` | Claude Code (`claude-code`) | linux, wsl |
 | `cloud-gcp` | `google-cloud-cli` | linux, wsl |
 | `cloud-azure` | `azure-cli` and kubelogin | linux, wsl |
 
-`gpu-nvidia` is refused on `--target wsl` until milestone L4.
+`gpu-nvidia` without `runtime-docker` is refused on both targets.
 
 Docker, and what to know before using it:
 
