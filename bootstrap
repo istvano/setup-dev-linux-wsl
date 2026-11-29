@@ -127,15 +127,12 @@ validate_profiles "$profiles"
 require_core_profile "$profiles"
 [[ "$shell_choice" == zsh || "$shell_choice" == fish ]] || die "Unknown --shell: $shell_choice (use zsh or fish)."
 
-# Docker Engine and the GPU stack inside WSL belong to the WSL integration milestone.
+# The GPU stack inside WSL belongs to milestone L4; Docker Engine is allowed on wsl.
 # Refused with the guards (and again after a recorded list is adopted), never mid-run.
 require_target_profiles() {
-  local profile
   [[ "$target" == wsl ]] || return 0
-  for profile in runtime-docker gpu-nvidia; do
-    [[ ",$profiles," != *",$profile,"* ]] ||
-      die "$profile is for --target linux for now; Docker and GPU inside WSL arrive with the WSL integration milestone (TASKS.md)."
-  done
+  [[ ",$profiles," != *",gpu-nvidia,"* ]] ||
+    die "gpu-nvidia is for --target linux for now; GPU inside WSL arrives with milestone L4 (TASKS.md)."
 }
 require_target_profiles
 

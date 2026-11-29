@@ -72,13 +72,14 @@ refuse "--non-interactive with only a name" "--git-name and --git-email" \
   plan --non-interactive --git-name T
 refuse "option swallowed as a value" "requires a value" plan --profiles --shell fish
 
-# runtime-docker and gpu-nvidia are linux-target only for now: refused on --target wsl
+# gpu-nvidia is linux-target only for now: refused on --target wsl
 # with the milestone message, by the guards, before any step is printed or run.
 bs_wsl() {
   env -u XDG_CONFIG_HOME HOME="$HOME_T" WSL_DISTRO_NAME=test OS_RELEASE_FILE="$FX/os-release/ubuntu-26.04" UNAME_M=x86_64 \
     KERNEL_OSRELEASE_FILE="$FX/osrelease/wsl" "$B" "$@"
 }
-for prof in runtime-docker gpu-nvidia; do
+prof=gpu-nvidia
+{
   for mode in plan apply; do
     rc=0
     out="$(bs_wsl "$mode" --target wsl --profiles "core,$prof" 2>&1)" || rc=$?
@@ -86,7 +87,7 @@ for prof in runtime-docker gpu-nvidia; do
       printf '%s --profiles core,%s on wsl must fail\n' "$mode" "$prof" >&2
       exit 1
     }
-    [[ "$out" == *"$prof is for --target linux for now; Docker and GPU inside WSL arrive with the WSL integration milestone (TASKS.md)."* ]] || {
+    [[ "$out" == *"$prof is for --target linux for now; GPU inside WSL arrives with milestone L4 (TASKS.md)."* ]] || {
       printf 'wrong refusal for %s on wsl: %s\n' "$prof" "$out" >&2
       exit 1
     }
@@ -95,9 +96,9 @@ for prof in runtime-docker gpu-nvidia; do
       exit 1
     }
   done
-done
-# The other new profiles are accepted on wsl: the refusal there is only for those two.
-for prof in ai-agents cloud-gcp cloud-azure; do
+}
+# The other profiles are accepted on wsl: the refusal there is only for gpu-nvidia.
+for prof in runtime-docker ai-agents cloud-gcp cloud-azure; do
   out="$(bs_wsl plan --target wsl --profiles "core,$prof" 2>&1 || true)"
   [[ "$out" != *"is for --target linux"* ]] || {
     printf '%s must not be refused on wsl\n' "$prof" >&2
