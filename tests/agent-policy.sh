@@ -119,6 +119,10 @@ bad_catalogue 'an unversioned scoped package' 'unpinned' \
   '[{"name": "foo", "command": ["npx", "-y", "@scope/foo"]}]'
 bad_catalogue 'an unversioned uvx package' 'unpinned' \
   '[{"name": "foo", "command": ["uvx", "foo"]}]'
+bad_catalogue 'an empty version' 'unpinned' \
+  '[{"name": "foo", "command": ["uvx", "foo@"]}]'
+bad_catalogue 'an empty scoped version' 'unpinned' \
+  '[{"name": "foo", "command": ["npx", "-y", "@scope/foo@"]}]'
 bad_catalogue 'a resolver naming no package' 'names no package' \
   '[{"name": "foo", "command": ["npx", "-y"]}]'
 bad_catalogue 'a duplicate name' 'duplicate' \
@@ -181,6 +185,11 @@ expected = {
 sys.exit(0 if toml == {"mcp_servers": expected} and list(toml["mcp_servers"]) == list(expected) else 1)
 PY
 refute_match '^[[:space:]]*(identity[[:space:]]*=[[:space:]]*\{[[:space:]]*)?command[[:space:]]*=[[:space:]]*"' "$CODEX_FILE"
+# The first install says what it does to existing servers (Claude and Codex lines).
+[[ "$OUT" == *'Claude Code now runs only the catalogue'"'"'s MCP servers; others (plugin and URL servers included) are refused. See docs/OPERATIONS.md, "Agent policy".'* ]] ||
+  fail "a Claude install must log the effect on existing servers: $OUT"
+[[ "$OUT" == *'Codex now enables only MCP servers whose table name and executable and args match the catalogue'* ]] ||
+  fail "a Codex install must log the table-name rule: $OUT"
 # Installed through sudo install -m 0644, into directories it created.
 grep -qx "sudo install -d -m 0755 $CLAUDE_DIR" "$LOG" || fail "the Claude directory was not created: $(cat "$LOG")"
 grep -qx "sudo install -d -m 0755 $CODEX_DIR" "$LOG" || fail "the Codex directory was not created: $(cat "$LOG")"
@@ -193,6 +202,7 @@ grep -qE "^sudo install -m 0644 [^ ]+/requirements\.toml $CODEX_FILE\$" "$LOG" |
 : >"$LOG"
 run --profiles core,dev,ai-agents
 [[ "$STATUS" -eq 0 && "$(sudo_calls)" -eq 0 ]] || fail "a second apply should not call sudo: $(cat "$LOG")"
+[[ "$OUT" != *'now runs only'* && "$OUT" != *'now enables only'* ]] || fail "a no-change run must not repeat the effect notice: $OUT"
 { cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json" && cmp -s "$CODEX_FILE" "$FX/requirements.toml"; } ||
   fail "a second apply changed the files"
 
@@ -228,6 +238,8 @@ run --profiles core,dev,ai-agents --check
 [[ "$STATUS" -eq 1 && "$(sudo_calls)" -eq 0 ]] || fail "--check on an edited install must exit 1 without sudo: $OUT"
 [[ "$OUT" == *"drift: $CLAUDE_FILE differs"* && "$OUT" == *"drift: $CODEX_FILE differs"* ]] ||
   fail "--check must report both files as differing: $OUT"
+[[ "$OUT" == *'--- '* && "$OUT" == *'+++ '* && "$OUT" == *'-  "allowManagedMcpServersOnly": true,'* ]] ||
+  fail "--check on a differing file must print a unified diff of rendered vs installed: $OUT"
 [[ "$(cat "$CLAUDE_FILE")" == '{"allowedMcpServers": []}' && -z "$(find "$tmp/etc" -name '*.backup.*')" ]] ||
   fail "--check must not touch an edited file"
 # Gated --check: only the selected agent's file is compared.
@@ -245,6 +257,8 @@ bk="$(find "$CODEX_DIR" -name 'requirements.toml.backup.*')"
 [[ -n "$bk" && "$(tail -n1 "$bk")" == '# edited' ]] || fail "the edited requirements.toml was not backed up intact"
 { cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json" && cmp -s "$CODEX_FILE" "$FX/requirements.toml"; } ||
   fail "apply did not restore the rendered files"
+[[ "$OUT" == *"[WARN]"*"$CLAUDE_FILE.backup."*"owned whole"* ]] ||
+  fail "a backup must warn that the file is owned whole and name the backup: $OUT"
 grep -qE "^sudo cp -p $CLAUDE_FILE $CLAUDE_FILE\.backup\." "$LOG" || fail "the backup must be made with sudo: $(cat "$LOG")"
 # The backup comes before the install, and the existing directories are not recreated.
 [[ "$(grep -n 'managed-settings' "$LOG" | head -n1)" == *'sudo cp -p'* ]] || fail "backup must precede install: $(cat "$LOG")"
@@ -257,7 +271,9 @@ V="$ROOT/script/verify"
 # shellcheck disable=SC2016 # literal text of verify, not an expansion
 assert_match 'check "agent policy" "\$ROOT/script/agent-policy" --profiles "\$profiles" --check' "$V"
 assert_match 'ai-agents' "$V"
-assert_match 'windows_claude_policy_info' "$V"
+assert_match '^  windows_claude_policy_info$' "$V"
+# shellcheck disable=SC2016 # literal text of verify
+assert_match '^if \[\[ "\$target" == wsl && ",\$profiles," == \*,ai-agents,\* \]\]; then$' "$V"
 assert_match '^python3 +# ' "$ROOT/apt/base.list"
 wp="$(mktemp -d)"
 printf '{"wslInheritsWindowsSettings": true}\n' >"$wp/true.json"
@@ -273,10 +289,29 @@ in_place='Windows Claude Code policy: in place; Claude Code in this distro follo
 not_found='Windows Claude Code policy: not found; Claude Code in this distro uses /etc/claude-code, which root here can change. Run setup-dev-win'"'"'s dotfiles stage.'
 out="$(wpi "$wp/true.json")" || fail "windows_claude_policy_info must return 0 (true)"
 [[ "$out" == *"$in_place"* ]] || fail "true fixture: $out"
-for f in false absent missing; do
+printf '{"other": {"wslInheritsWindowsSettings": true}}\n' >"$wp/nested.json"
+printf '{"wslInheritsWindowsSettings": tru' >"$wp/malformed.json"
+printf '{"wslInheritsWindowsSettings": true, "wslInheritsWindowsSettings": false}\n' >"$wp/dup.json"
+for f in false absent missing nested malformed dup; do
   out="$(wpi "$wp/$f.json")" || fail "windows_claude_policy_info must return 0 ($f)"
   [[ "$out" == *"$not_found"* ]] || fail "$f fixture: $out"
 done
 rm -rf "$wp"
+
+# --- Item 6: python3 missing. Apply refuses; --check says it cannot check yet (no [ERROR]).
+nopy="$(mktemp -d)"
+for t in bash env dirname date id uname sed grep cut tr cat basename mktemp rm cmp tput; do
+  p="$(command -v "$t" 2>/dev/null || true)"
+  [[ -z "$p" ]] || ln -sf "$p" "$nopy/$t"
+done
+STATUS=0
+OUT="$(PATH="$nopy" bash "$SCRIPT" --profiles core,ai-agents --check 2>&1)" || STATUS=$?
+[[ "$STATUS" -eq 1 && "$OUT" == *'cannot check yet: python3 is not installed (the apt base step installs it)'* && "$OUT" != *'[ERROR]'* ]] ||
+  fail "--check without python3 must say it cannot check yet and exit 1: $STATUS $OUT"
+rm -rf "$nopy"
+
+# --- Item 7: the script header cites the learn.chatgpt.com documentation.
+assert_match 'https://learn.chatgpt.com/docs/enterprise/managed-configuration' "$SCRIPT"
+refute_match 'developers.openai.com' "$SCRIPT"
 
 echo 'agent-policy: OK'

@@ -120,7 +120,7 @@ if [[ "$target" == wsl ]]; then
 fi
 
 # Informational: never counted as a failure.
-if [[ "$target" == wsl ]]; then
+if [[ "$target" == wsl && ",$profiles," == *,ai-agents,* ]]; then
   windows_claude_policy_info
 fi
 login_shell="${LOGIN_SHELL_OVERRIDE:-$(getent passwd "$(id -un)" | cut -d: -f7 || true)}"

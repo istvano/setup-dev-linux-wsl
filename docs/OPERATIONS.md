@@ -250,16 +250,28 @@ packages") and `./script/verify` checks it. What is installed where:
 | `dev` | `/etc/codex/requirements.toml` | Codex |
 
 Both are rendered from `mcp/catalogue.json` (ADR-019), mode `0644 root:root`. A changed
-existing file is first copied to `<file>.backup.<UTC timestamp>`; nothing is deleted.
-`./script/agent-policy --profiles CSV --check` reports drift and exits 1 without sudo.
-It needs python3 3.11+, installed by `apt/base.list`.
+existing file is first copied to `<file>.backup.<UTC timestamp>`, with a warning; nothing
+is deleted. Each file is owned whole by the script: any other key in it survives only in
+the backup. Extra Claude Code settings belong in `/etc/claude-code/managed-settings.d/`.
+`./script/agent-policy --profiles CSV --check` reports drift (with up to 20 lines of
+`diff -u` for a differing file) and exits 1 without sudo. It needs python3 3.11+,
+installed by `apt/base.list`; on a bare machine `--check` says it cannot check yet.
+
+**Effect on existing servers.** After the first apply, every Claude Code MCP server
+outside the catalogue is refused, including plugin-supplied servers (often unpinned
+`npx -y ...`) and every HTTP/SSE server (the catalogue has no `serverUrl` entries). In
+Codex a server is disabled unless its config table name equals the catalogue name
+(`context7`, `fetch`, `git`, `sequential-thinking`, `atlassian`, `slack`) and its
+executable and args match exactly. To see what was blocked: `claude mcp list` (blocked
+servers disappear) and Codex's disabled-server report. The apply step logs one line per
+agent when it installs or replaces a file, and none on a no-change run.
 
 On WSL the files are a fallback. The real control is setup-dev-win's
 `C:\Program Files\ClaudeCode\managed-settings.json` with `wslInheritsWindowsSettings:
 true` (Claude Code 2.1.118 or later per its changelog; Anthropic's settings reference
 records no version). `./script/verify --target wsl` prints an INFO line about it. The
-detection is a text match on `/mnt/c/Program Files/ClaudeCode/managed-settings.json`: it
-reports, it never enforces, and it is never a failure. When a Windows admin document is
+detection parses `/mnt/c/Program Files/ClaudeCode/managed-settings.json` with
+python3 and reads the top-level key only: it reports, it never enforces, and it is never a failure. When a Windows admin document is
 present, Claude Code ignores `/etc/claude-code`.
 
 ### Adding a catalogue server

@@ -351,7 +351,9 @@ single_container_runtime() {
 # this distro cannot repair it.
 windows_claude_policy_info() {
   local file="${WINDOWS_CLAUDE_POLICY:-/mnt/c/Program Files/ClaudeCode/managed-settings.json}"
-  if [[ -r "$file" ]] && grep -Eq '"wslInheritsWindowsSettings"[[:space:]]*:[[:space:]]*true' "$file" 2>/dev/null; then
+  # Top level only, last duplicate wins (json.load); unreadable or malformed counts as absent.
+  if [[ -r "$file" ]] && command_exists python3 &&
+    python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("wslInheritsWindowsSettings") is True else 1)' "$file" 2>/dev/null; then
     log "Windows Claude Code policy: in place; Claude Code in this distro follows it."
   else
     log "Windows Claude Code policy: not found; Claude Code in this distro uses /etc/claude-code, which root here can change. Run setup-dev-win's dotfiles stage."

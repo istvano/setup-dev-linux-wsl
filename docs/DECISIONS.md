@@ -523,7 +523,8 @@ Status: accepted, 2026-11-29. Closes L5.
    admin source.
 4. **Codex file.** `requirements.toml`'s `[mcp_servers.<name>]` is an allowlist on name and
    identity; a configured server not listed, or whose identity differs, is disabled. Each
-   server is written as the matcher table `[mcp_servers.<name>.identity.command]` with an
+   server is written under `[mcp_servers.<name>.identity]` as an inline
+   `command = { executable = ..., args = [ { match = "exact", value = ... }, ... ] }`: an
    exact `executable` and `args` as an ordered list of `exact` matchers, one per argument
    (OpenAI: "The executable, argument count, and argument order must match."). The
    string form of `identity.command` is never written: it ignores the arguments, so it
@@ -544,7 +545,8 @@ Status: accepted, 2026-11-29. Closes L5.
    document is present, so on a machine with the Windows policy the Linux file is inert for
    Claude Code. `./script/verify --target wsl` prints an INFO line saying whether the
    Windows file is seen at `/mnt/c/Program Files/ClaudeCode/managed-settings.json` and
-   mentions the key. It is a text match: it reports, it never enforces, and it is never
+   mentions the key. It parses the file with python3 (top-level key, last duplicate wins;
+   unreadable or malformed counts as not found): it reports, it never enforces, and it is never
    counted as a failure.
 7. **Version.** `wslInheritsWindowsSettings` appears in Claude Code's changelog under 2.1.118
    ("WSL on Windows can now inherit Windows-side managed settings via the
@@ -555,6 +557,12 @@ Status: accepted, 2026-11-29. Closes L5.
    not install any. Servers are still added by `claude mcp add` and `~/.codex/config.toml`.
    Codex matches the executable exactly, so a server configured with a full path to `npx` is
    disabled; configure it as `npx`.
+   **Effect on existing servers:** after the first apply every Claude Code MCP server
+   outside the catalogue is refused, plugin-supplied servers (often unpinned `npx -y ...`)
+   and every HTTP/SSE server included, since there are no `serverUrl` entries; in Codex a
+   server is disabled unless its table name equals the catalogue name and its executable
+   and args match exactly. `claude mcp list` and Codex's disabled-server report show what
+   was blocked, and the apply step logs a notice when it installs or replaces a file.
 
 Rejected: the Codex string-form `identity.command` (ignores arguments); a local copy of the
 Mac's file that is edited by hand (drifts); a shared repository for the catalogue (not
