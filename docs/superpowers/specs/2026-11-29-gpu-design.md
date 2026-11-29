@@ -14,6 +14,12 @@ it lives in the project that runs it, never in this repository.
 The operator does not need CUDA on the distro now, but wants it installable later
 without a redesign: a separate opt-in profile, `gpu-cuda`.
 
+**Any NVIDIA GPU, not just this eGPU** (operator, 2026-11-29): the design must work
+the same for a built-in laptop GPU, a desktop card, an eGPU, several GPUs, and a
+machine with no NVIDIA GPU at all (Intel or AMD only). **AMD and Intel are not built
+now**, but the structure must let `gpu-amd` or `gpu-intel` profiles be added later as
+a new vendor, not a redesign.
+
 ## Facts from the machine (2026-11-29, eGPU attached)
 
 - Windows `nvidia-smi.exe`: driver 621.24, CUDA UMD 13.5, `NVIDIA GeForce RTX 4090`,
@@ -34,9 +40,12 @@ without a redesign: a separate opt-in profile, `gpu-cuda`.
    with `gpu-nvidia` selected (and on `--target linux`, as today).
 2. `script/gpu-check` reports exactly one state: `present`, `absent`, `stale` or
    `failed`, with the recovery for `stale`.
-3. Provisioning succeeds with the eGPU absent.
+3. Provisioning succeeds with no NVIDIA GPU present: an unplugged eGPU, or a machine
+   that has only Intel or AMD graphics.
 4. `gpu-cuda` exists as an opt-in profile that installs the CUDA toolkit when the
    operator selects it; nothing selects it by default.
+5. GPU support is organised by vendor, so a later `gpu-amd` or `gpu-intel` profile adds
+   one vendor module and one profile, with no change to the existing NVIDIA path.
 
 ## Non-goals
 
@@ -45,6 +54,8 @@ without a redesign: a separate opt-in profile, `gpu-cuda`.
 - The Windows NVIDIA driver: manual install (spec 7.2). Reporting it in setup-dev-win's
   verify is a Windows-repository task, not this one.
 - CDI-only or rootless GPU setups; Kubernetes GPU scheduling (k3d with GPUs).
+- AMD (ROCm) or Intel (oneAPI/OpenVINO) GPUs for containers. Their GPUs are detected
+  and named so the report is honest, but nothing is installed or configured for them.
 
 ## Anti-goals
 
@@ -52,7 +63,9 @@ without a redesign: a separate opt-in profile, `gpu-cuda`.
   and the bare `cuda` metapackage (which pulls `cuda-drivers`) must never be installed by
   this repository; installing one on WSL breaks the GPU that `/usr/lib/wsl/lib`
   provides. A test refutes those names in `apt/vendor.list`.
-- A `verify` that fails because the eGPU is unplugged.
+- A `verify` that fails because there is no NVIDIA GPU right now (eGPU unplugged, or a
+  machine without one).
+- Anything that assumes the GPU is external, is the only GPU, or is GPU 0.
 - A `gpu-check` that reports `stale` on a healthy machine because Windows and Linux
   print different version numbers.
 
@@ -103,7 +116,7 @@ not selected it logs "nothing to do" and exits 0.
   item 7), so a plain `docker info` would fail and end `./bootstrap apply` red. Reading
   `runtimes.nvidia` from `daemon.json` instead was rejected: it does not prove dockerd
   loaded it.
-- Works with the eGPU absent: configuring the runtime needs no GPU.
+- Works with no NVIDIA GPU present: configuring the runtime needs no GPU.
 - The builder confirms the configure command against NVIDIA's current Container
   Toolkit install guide (WSL section) and records the URL and date in ADR-020. If the
   guide prescribes CDI generation for WSL instead (`nvidia-ctk cdi generate`), follow it
@@ -133,9 +146,35 @@ not selected it logs "nothing to do" and exits 0.
 
 ### `script/gpu-check`
 
-`script/gpu-check [--container]`. Runs with `gpu-nvidia` or `gpu-cuda` in the profile
-list (verify decides; the script itself does not read profiles). Prints one state line,
-`gpu: <state>`, then details.
+`script/gpu-check --vendors CSV [--container]`.
+
+**Vendor structure.** GPU knowledge is split by vendor so another vendor plugs in later:
+
+- `script/lib/gpu.sh`: vendor-neutral parts. `gpu_vendors_for_profiles CSV` maps profiles
+  to vendors (`gpu-nvidia`, `gpu-cuda` → `nvidia`; today the only mapping), and
+  `gpu_display_devices` lists the machine's display adapters as `vendor-id<TAB>name`
+  lines: on `--target wsl` from Windows PnP (below), on `--target linux` from sysfs
+  (`/sys/bus/pci/devices/*/class` starting `0x03`, with `vendor`), so neither target
+  needs an extra package. A small table names the known PCI vendor ids: `10de` NVIDIA,
+  `1002` AMD, `8086` Intel; any other id prints the device name only.
+- `script/lib/gpu-nvidia.sh`: the NVIDIA state logic below, as one function
+  `gpu_vendor_state_nvidia` returning the state and printing details.
+- A future vendor adds `script/lib/gpu-<vendor>.sh` with `gpu_vendor_state_<vendor>`,
+  a profile, and a line in `gpu_vendors_for_profiles`. A test asserts every vendor
+  `gpu_vendors_for_profiles` can return has its state function, so a half-added vendor
+  fails the suite.
+
+**Output.** One state line per requested vendor, `gpu nvidia: <state>`, then details.
+After the vendor lines, `gpu_display_devices` output that no requested vendor covers is
+listed as `other GPUs (not used by containers): Intel(R) Graphics`, so a machine with
+only Intel or AMD graphics says what it has rather than just "absent". Exit is non-zero
+when any requested vendor is `stale` or `failed`.
+
+verify passes `--vendors "$(gpu_vendors_for_profiles "$profiles")"`; with no vendor,
+verify does not call gpu-check.
+
+**NVIDIA state** (`gpu_vendor_state_nvidia`), for any number and kind of NVIDIA GPU:
+built-in, desktop or external. Nothing assumes GPU 0 or a single GPU.
 
 GPUs are compared by **UUID** (`nvidia-smi --query-gpu=uuid,name,pci.bus_id
 --format=csv,noheader`), never by driver version.
@@ -165,12 +204,22 @@ On `--target wsl`:
 | none | any | lists GPUs | `failed` (inconsistent) | 1 |
 | `powershell.exe` or `nvidia-smi.exe` not runnable (interop off, binary missing), or Linux fails any other way | | | `failed` with the error | 1 |
 
-On `--target linux`: `present` (Linux `nvidia-smi -L` lists a GPU), `absent` (no
-`nvidia-smi`, or `Failed to initialize NVML` / `No devices were found`), `failed` (any
-other error). No `stale`, no PnP.
+On `--target linux`, with the NVIDIA device count from sysfs (vendor `0x10de`, class
+`0x03…`):
 
-Fixtures for every row use invented UUIDs and InstanceIds: the machine's real GPU UUID
-and PnP instance path are hardware identifiers and stay out of tracked files.
+| NVIDIA device in sysfs | Linux `nvidia-smi -L` | State | Exit |
+|---|---|---|---|
+| none | any | `absent` | 0 |
+| present | lists every device | `present` | 0 |
+| present | missing, or fails | `failed`: the NVIDIA driver is not loaded (it belongs to the distro's own setup, setup-dev-linux on BLUEBOX, never this repository) | 1 |
+| present | lists fewer than sysfs | `failed` with both lists | 1 |
+
+No `stale` on linux (no VM between the GPU and the distro).
+
+Fixtures cover: no GPU at all; Intel only; AMD only; Intel plus one NVIDIA (this
+machine); two NVIDIA GPUs where Linux sees one (`stale`); a built-in NVIDIA laptop GPU;
+and each failure row. They use invented UUIDs and InstanceIds: the machine's real GPU
+UUID and PnP instance path are hardware identifiers and stay out of tracked files.
 
 With `gpu-cuda`: when `/usr/local/cuda/version.json` exists and the GPU is present,
 compare the toolkit's CUDA version with the driver's CUDA version (the `CUDA Version` /
@@ -191,8 +240,9 @@ OPERATIONS acceptance checks.
 
 - With `gpu-nvidia`: `check "GPU containers (nvidia runtime)" script/gpu-setup --profiles
   "$profiles" --check` inside the existing `runtime-docker` block.
-- With `gpu-nvidia` or `gpu-cuda`: `check "GPU" gpu_check_verify`, where `absent` passes
-  with `note: eGPU absent; attach it before starting WSL` (so it shows under [OK]),
+- With any GPU profile (`gpu_vendors_for_profiles` non-empty): `check "GPU" gpu_check_verify`,
+  where `absent` passes with `note: no NVIDIA GPU present (an eGPU must be attached before
+  WSL starts)` plus the `other GPUs` line when there is one (both show under [OK]),
   `present` passes, `stale` and `failed` fail with gpu-check's output.
 
 ### Records
@@ -201,21 +251,27 @@ OPERATIONS acceptance checks.
   the facts above, approaches, decisions, the NVIDIA guide URLs and dates, the CUDA key
   fingerprint, the spec deviation (no CUDA toolkit in `gpu-nvidia`; `cuda-keyring` not
   used). ADR-016 and ADR-018 text that says `gpu-nvidia` is linux-only gets a pointer.
-- OPERATIONS: the runbook (attach the eGPU before WSL starts; hot-unplug under load can
-  hang or crash the WSL VM; recovery sequence); what each gpu-check state means; the
-  acceptance checks below; how to add CUDA later (`./bootstrap apply --add-profiles
-  gpu-cuda`).
+- OPERATIONS: what each gpu-check state means for any NVIDIA GPU; for an external GPU
+  only, the runbook (attach it before WSL starts; hot-unplug under load can hang or
+  crash the WSL VM; recovery sequence); the acceptance checks below; how to add CUDA
+  later (`./bootstrap apply --add-profiles gpu-cuda`); how a future vendor is added
+  (the three pieces under "Vendor structure").
 - README and ARCHITECTURE: the profile table rows. TASKS: close L4.
 
 ## Acceptance (on the machine)
 
 1. `./bootstrap apply --add-profiles gpu-nvidia` succeeds; verify is green.
-2. eGPU attached: `script/gpu-check --container` prints `gpu: present` and passes.
+2. eGPU attached: `script/gpu-check --vendors nvidia --container` prints `gpu nvidia: present` and passes.
 3. `docker run --rm --gpus all ollama/ollama` (or any CUDA image) sees the 4090.
-4. eGPU detached, WSL restarted: `script/gpu-check` prints `gpu: absent`; verify is green
-   with the note; a fresh `./bootstrap apply` succeeds.
-5. eGPU attached while WSL is running (or a stale VM): `gpu: stale` with the recovery;
-   after `wsl --shutdown`, `present`.
+4. eGPU detached, WSL restarted: `script/gpu-check --vendors nvidia` prints
+   `gpu nvidia: absent` and `other GPUs (not used by containers): Intel(R) Graphics`;
+   verify is green with the note; a fresh `./bootstrap apply` succeeds. This is also the
+   acceptance for "a machine without an NVIDIA GPU".
+5. eGPU attached while WSL is running (or a stale VM): `gpu nvidia: stale` with the
+   recovery; after `wsl --shutdown`, `present`.
+
+Not acceptable on this hardware, covered by fixtures only: a built-in NVIDIA GPU,
+several NVIDIA GPUs, AMD-only machines, and `--target linux` with an NVIDIA card.
 
 ## Left to the builder
 
