@@ -15,3 +15,4 @@ libxml2-utils    # xmllint for validating and formatting XML
 zsh              # default interactive shell
 locales          # locale generation so UTF-8 locales exist in minimal images
 vim              # the classic editor, for scripts and muscle memory; nvim stays the default editor
+python3          # 3.11+ for script/agent-policy, which renders and parse-checks the Codex TOML with tomllib
