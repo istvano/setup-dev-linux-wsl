@@ -76,12 +76,19 @@ fi
 require_not_root
 command_exists nvidia-ctk || die "nvidia-ctk is not installed; run ./bootstrap apply (apt-vendor installs it)."
 
-# daemon.json is world-readable and small, so compare its content rather than hash it.
-daemon_content() { cat "$DAEMON_JSON" 2>/dev/null || true; }
+# daemon.json is small, so compare its content rather than hash it. An absent file is
+# empty; any other read failure stops the script rather than reading as "unchanged".
+daemon_content() {
+  [[ -e "$DAEMON_JSON" ]] || return 0
+  sudo cat "$DAEMON_JSON" || die "cannot read $DAEMON_JSON."
+}
 before="$(daemon_content)"
 sudo nvidia-ctk runtime configure --runtime=docker
 after="$(daemon_content)"
-if [[ "$before" != "$after" ]]; then
+# Restart when the file changed, or when the running dockerd does not list the runtime: a
+# restart that failed or was interrupted after nvidia-ctk wrote the file leaves both equal,
+# and only the second test lets the next apply finish the job.
+if [[ "$before" != "$after" ]] || ! sudo docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia"'; then
   sudo systemctl restart docker
   log "Configured Docker's nvidia runtime and restarted docker."
 else

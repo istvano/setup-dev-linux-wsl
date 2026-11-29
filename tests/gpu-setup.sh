@@ -47,6 +47,8 @@ FAKE
 cat >"$bin/systemctl" <<'FAKE'
 #!/usr/bin/env bash
 printf 'systemctl %s\n' "$*" >>"$FAKE_LOG"
+# a restart loads the runtime, as dockerd does from daemon.json
+[[ "${1:-}" != restart ]] || echo '{"nvidia":{},"runc":{}}' >"$FAKE_STATE/runtimes"
 FAKE
 # docker info: prints FAKE_STATE/runtimes; fails when docker-down exists.
 cat >"$bin/docker" <<'FAKE'
@@ -138,6 +140,23 @@ grep -qx 'sudo systemctl restart docker' "$LOG" || fail "restart must be via sud
 run --profiles "$PROF"
 [[ "$STATUS" -eq 0 && "$OUT" == *"Docker's nvidia runtime is already configured."* ]] || fail "second apply: $OUT"
 [[ "$(calls 'systemctl ')" -eq 0 ]] || fail "second apply must not restart docker: $(cat "$LOG")"
+
+# daemon.json already configured but the running Docker lacks the runtime (an earlier
+# restart failed): exactly one restart, then it is reported configured.
+fresh
+echo '{"runtimes":{"nvidia":{"path":"nvidia-container-runtime"}}}' >"$tmp/daemon.json"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 0 && "$(calls '^systemctl restart docker')" -eq 1 ]] || fail "configured file, no runtime: expected one restart: $OUT $(cat "$LOG")"
+: >"$LOG"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 0 && "$(calls 'systemctl ')" -eq 0 && "$OUT" == *'already configured'* ]] || fail "configured and loaded: no restart: $OUT"
+
+# An unreadable daemon.json (here a directory) dies and restarts nothing.
+fresh
+mkdir "$tmp/daemon.json"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'cannot read'* && "$(calls 'systemctl ')" -eq 0 ]] || fail "unreadable daemon.json must die: $OUT"
+rmdir "$tmp/daemon.json"
 
 # --check with the runtime listed passes, and never calls sudo (group active).
 fresh
