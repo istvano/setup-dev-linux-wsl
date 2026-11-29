@@ -109,6 +109,12 @@ PY
   fi
 }
 
+# sudo_without_password: 0 when sudo would run without asking for a password.
+sudo_without_password() {
+  local s=(sudo)
+  "${s[@]}" -n true 2>/dev/null
+}
+
 # iptables_works: 0 when the current iptables backend can list rules. --check uses
 # `sudo -n` so it never prompts.
 iptables_works() {
@@ -169,6 +175,8 @@ if ((check)); then
     if ! command_exists iptables; then
       printf 'drift: iptables is not installed\n'
       drift=1
+    elif ! sudo_without_password; then
+      printf "note: iptables not checked: sudo needs a password (run 'sudo -v' first)\n"
     elif ! iptables_works; then
       printf 'drift: iptables (%s) does not work on this kernel\n' "$(iptables_backend)"
       drift=1

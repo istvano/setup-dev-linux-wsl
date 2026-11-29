@@ -25,7 +25,10 @@ mkdir -p "$bin"
 cat >"$bin/sudo" <<'FAKE'
 #!/usr/bin/env bash
 printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
-[[ "${1:-}" == -n ]] && shift
+if [[ "${1:-}" == -n ]]; then
+  [[ ! -e "$FAKE_STATE/sudo-needs-password" ]] || exit 1
+  shift
+fi
 exec "$@"
 FAKE
 # apt-get remove -y PKG...: forget the packages for the fake dpkg-query.
@@ -95,8 +98,9 @@ run() {
       DOCKER_DAEMON_JSON="$tmp/etc/docker/daemon.json" DOCKER_SETUP_USER=alice "$SCRIPT" "$@" 2>&1
   )" || STATUS=$?
 }
-# Counts sudo calls except the read-only iptables probe, which --check makes as `sudo -n`.
-sudo_calls() { grep '^sudo ' "$LOG" | grep -vc 'iptables -L' || true; }
+# Counts sudo calls except the read-only probes: `sudo -n true`, and `iptables -L -n` (as
+# `sudo -n` in --check, plain in apply).
+sudo_calls() { grep '^sudo ' "$LOG" | grep -vcE '^sudo (-n )?(true$|iptables(-legacy|-nft)? -L -n$)' || true; }
 JSON='{"log-driver": "local"}'
 PROF=core,runtime-docker
 
@@ -220,7 +224,7 @@ run --profiles "$PROF"
 guard="$(grep -n '^require_not_root$' "$SCRIPT" | cut -d: -f1)"
 # shellcheck disable=SC2016  # a literal source line, not an expansion
 checkend="$(grep -n -F '  exit "$drift"' "$SCRIPT" | cut -d: -f1)"
-firstsudo="$(grep -n 'sudo ' "$SCRIPT" | grep -v '^[0-9]*:#' | head -n1 | cut -d: -f1)"
+firstsudo="$(grep -n 'sudo ' "$SCRIPT" | grep -v -e '^[0-9]*:#' -e printf | head -n1 | cut -d: -f1)"
 [[ -n "$guard" && -n "$checkend" && -n "$firstsudo" && "$checkend" -lt "$guard" && "$guard" -lt "$firstsudo" ]] ||
   fail "require_not_root must follow the --check branch and precede the first sudo call"
 
@@ -237,6 +241,16 @@ refute_match 'update-alternatives --set|systemctl enable' "$LOG"
 run --profiles "$PROF" --check
 [[ "$STATUS" -eq 1 && "$OUT" == *'drift: iptables (iptables-nft) does not work on this kernel'* ]] ||
   fail "--check should flag the broken backend: $OUT"
+
+# --check with sudo needing a password: a note, not a false kernel diagnosis, and no drift.
+fresh
+touch "$tmp/state/sudo-needs-password" "$tmp/state/enabled" "$tmp/state/active"
+printf 'alice\n' >"$tmp/state/members"
+mkdir -p "$tmp/etc/docker"
+printf '%s\n' "$JSON" >"$tmp/etc/docker/daemon.json"
+run --profiles "$PROF" --check
+[[ "$STATUS" -eq 0 && "$OUT" == *"note: iptables not checked: sudo needs a password (run 'sudo -v' first)"* && "$OUT" != *'does not work'* ]] ||
+  fail "--check without sudo must note, not blame the kernel: $STATUS $OUT"
 
 # An empty alternatives answer means nft (Ubuntu's default).
 fresh
