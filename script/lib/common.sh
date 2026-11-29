@@ -335,7 +335,7 @@ single_container_runtime() {
       problems+=("running wslc containers (see \`wslc.exe list\`; stop them with \`wslc.exe stop\`)")
     fi
   else
-    printf 'wslc.exe not problems at %s; WSL containers not checked.\n' "$wslc"
+    printf 'wslc.exe not found or not executable at %s; WSL containers not checked.\n' "$wslc"
   fi
   ((${#problems[@]} == 0)) && return 0
   printf 'a second container runtime is in play:\n'
@@ -343,4 +343,16 @@ single_container_runtime() {
   # shellcheck disable=SC2016 # backticks are literal text
   printf 'Two runtimes make `docker` and the substrate report only one of them; use one.\n'
   return 1
+}
+
+# docker_substrate_verify SCRIPT PROFILES: run `SCRIPT --profiles PROFILES --verify`, but
+# report "not checked" and pass when the docker group is only pending and sudo would need
+# a password (the same rule as docker_usable); verify never prompts.
+docker_substrate_verify() {
+  local script="$1" profiles="$2"
+  if [[ "$(docker_group_state)" == pending ]] && ! sudo -n true 2>/dev/null; then
+    printf 'not checked: needs sudo (run verify from a new session)\n'
+    return 0
+  fi
+  DOCKER_GROUP_NONINTERACTIVE=1 "$script" --profiles "$profiles" --verify
 }

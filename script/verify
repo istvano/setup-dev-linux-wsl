@@ -50,6 +50,8 @@ shell_choice="$(chezmoi_data '.shell')" ||
 package_args=(--profiles "$profiles" --shell "$shell_choice")
 # mise shims are not on PATH until the shell rc runs; the Homebrew mise is enough.
 failures=0
+# verify never prompts: any sudo it reaches through docker_group_run runs with -n.
+export DOCKER_GROUP_NONINTERACTIVE=1
 
 # check LABEL COMMAND...: pass or fail on exit status; output shown only on failure.
 check() {
@@ -94,7 +96,7 @@ check "vendor apt repositories and packages ($profiles)" "$ROOT/script/apt-vendo
 if [[ ",$profiles," == *,runtime-docker,* ]]; then
   check "Docker Engine (dockerd, docker group, daemon.json)" "$ROOT/script/docker-setup" --profiles "$profiles" --check
   check "Docker usable as $(id -un)" docker_usable
-  check "container substrate" "$ROOT/script/docker-substrate" --profiles "$profiles" --verify
+  check "container substrate" docker_substrate_verify "$ROOT/script/docker-substrate" "$profiles"
   if [[ "$target" == wsl ]]; then
     check "single container runtime" single_container_runtime
   fi

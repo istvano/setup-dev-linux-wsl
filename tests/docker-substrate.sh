@@ -455,7 +455,8 @@ assert_match 'check "Docker usable as ' "$V"
 assert_match 'check "container substrate"' "$V"
 assert_match 'check "single container runtime" single_container_runtime' "$V"
 # shellcheck disable=SC2016 # literal text of verify, not an expansion
-assert_match 'docker-substrate" --profiles "\$profiles" --verify' "$V"
+assert_match 'docker_substrate_verify "\$ROOT/script/docker-substrate" "\$profiles"' "$V"
+assert_match '^export DOCKER_GROUP_NONINTERACTIVE=1' "$V"
 assert_match 'runtime-docker' "$V"
 # shellcheck disable=SC2016 # literal text of verify, not an expansion
 assert_match '\[\[ "\$target" == wsl \]\]' "$V"
@@ -518,6 +519,32 @@ chmod +x "$tmp/ctxbin/sudo"
 out="$(du FAKE_GROUPS='alice sudo' FAKE_MEMBERS=alice)" || fail "docker_usable: refused sudo -n must pass"
 [[ "$out" == *"not checked: needs sudo (run verify from a new session)"* ]] ||
   fail "docker_usable: not-checked message missing: $out"
+rm "$tmp/ctxbin/sudo"
+
+out="$(scr WSLC_EXE="$tmp/scr/missing")"
+[[ "$out" == "wslc.exe not found or not executable at $tmp/scr/missing; WSL containers not checked." ]] ||
+  fail "wslc-missing message wrong: $out"
+
+# docker_substrate_verify with the group pending and sudo -n refused: no prompt, a pass.
+cat >"$tmp/ctxbin/sudo" <<'FAKE'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
+exit 1
+FAKE
+chmod +x "$tmp/ctxbin/sudo"
+: >"$tmp/sv.log"
+sv() { ( # sv: the verify path of the substrate with the group pending and sudo refusing
+  export PATH="$tmp/ctxbin:$bin:$PATH" FAKE_GROUPS='alice sudo' FAKE_MEMBERS=alice FAKE_LOG="$tmp/sv.log"
+  export FAKE_STATE="$tmp/sv-state" DOCKER_GROUP_NONINTERACTIVE=1
+  # shellcheck source=script/lib/common.sh
+  source "$ROOT/script/lib/common.sh"
+  docker_substrate_verify "$SCRIPT" "core,runtime-docker" 2>&1
+); }
+out="$(sv)" || fail "docker_substrate_verify: refused sudo -n must pass: $out"
+[[ "$out" == *"not checked: needs sudo (run verify from a new session)"* ]] || fail "no not-checked message: $out"
+while IFS= read -r line; do
+  [[ "$line" == "sudo -n "* ]] || fail "sudo reached without -n: $line"
+done <"$tmp/sv.log"
 rm "$tmp/ctxbin/sudo"
 
 echo 'docker-substrate tests passed.'
