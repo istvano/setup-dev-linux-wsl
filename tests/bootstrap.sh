@@ -156,6 +156,108 @@ if command -v chezmoi >/dev/null 2>&1; then
   mv "$cfg.orig" "$cfg"
   rm -f "$cfg.tmp"
 
+  # --- --add-profiles: a machine set up before runtime-docker joined the defaults gains
+  # it without editing the record by hand. A second HOME holds an older-style record.
+  add_home="$(mktemp -d "$HOME_T/add.XXXXXX")"
+  env -u XDG_CONFIG_HOME HOME="$add_home" chezmoi init --source "$ROOT/chezmoi" --promptDefaults \
+    --promptString 'Git user.name=Rec,Git user.email=rec@example.invalid' >/dev/null 2>&1
+  add_cfg="$add_home/.config/chezmoi/chezmoi.toml"
+  sed -i.tmp 's/^profiles = .*/profiles = ["core", "dev", "security", "kubernetes", "backup"]/' "$add_cfg"
+  rm -f "$add_cfg.tmp"
+  add_bs() {
+    local fixture="$1"
+    shift
+    env -u WSL_DISTRO_NAME -u XDG_CONFIG_HOME HOME="$add_home" OS_RELEASE_FILE="$FX/os-release/ubuntu-26.04" \
+      UNAME_M=x86_64 KERNEL_OSRELEASE_FILE="$FX/osrelease/$fixture" "$B" "$@"
+  }
+  cp "$add_cfg" "$add_cfg.before"
+  # (a) plan states what it would record and writes nothing.
+  add_out="$(add_bs plain plan --add-profiles runtime-docker 2>&1 || true)"
+  [[ "$add_out" == *"Would record profiles: core,dev,security,kubernetes,backup,runtime-docker"* ]] || {
+    printf 'plan --add-profiles must say what it would record, got: %s\n' "$add_out" >&2
+    exit 1
+  }
+  cmp -s "$add_cfg" "$add_cfg.before" || {
+    echo "plan --add-profiles must not change the recorded config" >&2
+    exit 1
+  }
+  # (b) merge_profiles keeps the recorded order and appends only what is new.
+  eval "$(sed -n '/^merge_profiles() {/,/^}/p' "$B")"
+  [[ "$(merge_profiles core,dev,ai-agents runtime-docker,core)" == core,dev,ai-agents,runtime-docker ]] || {
+    echo "merge_profiles must keep the recorded order and append new profiles" >&2
+    exit 1
+  }
+  # (c)-(e) refusals.
+  add_refuse() {
+    local fragment="$1" err
+    shift
+    if err="$(add_bs "$@" 2>&1 >/dev/null)"; then
+      printf 'must fail: %s\n' "$*" >&2
+      exit 1
+    fi
+    [[ "$err" == *"$fragment"* ]] || {
+      printf 'expected "%s", got: %s\n' "$fragment" "$err" >&2
+      exit 1
+    }
+  }
+  add_refuse "Unknown profile: nope" plain plan --add-profiles nope
+  add_refuse "gpu-nvidia is for --target linux for now" wsl plan --add-profiles gpu-nvidia
+  add_refuse "Use --profiles or --add-profiles, not both." plain plan --profiles core --add-profiles dev
+  # (f) record_added_profiles rewrites only the profiles line, after a backup.
+  record_fn="$(sed -n '/^record_added_profiles() {/,/^}/p' "$B")"
+  record_case() {
+    (
+      # shellcheck source=script/lib/common.sh
+      source "$ROOT/script/lib/common.sh"
+      eval "$record_fn"
+      # shellcheck disable=SC2034  # read by the eval-ed record_added_profiles
+      CHEZMOI_CONFIG="$1" add_profiles="$2" profiles="$3" base_profiles="$4" command_name=apply recorded=1
+      record_added_profiles
+    )
+  }
+  rec_dir="$(mktemp -d "$HOME_T/rec.XXXXXX")"
+  cp "$add_cfg.before" "$rec_dir/chezmoi.toml"
+  record_case "$rec_dir/chezmoi.toml" runtime-docker core,dev,security,kubernetes,backup,runtime-docker core,dev,security,kubernetes,backup >/dev/null
+  changed="$(diff "$add_cfg.before" "$rec_dir/chezmoi.toml" | grep -c '^[<>]' || true)"
+  [[ "$changed" -eq 2 ]] || {
+    echo "record_added_profiles must change exactly the profiles line" >&2
+    diff "$add_cfg.before" "$rec_dir/chezmoi.toml" >&2 || true
+    exit 1
+  }
+  grep -qxF 'profiles = ["core", "dev", "security", "kubernetes", "backup", "runtime-docker"]' "$rec_dir/chezmoi.toml" || {
+    echo "record_added_profiles wrote the wrong profiles line:" >&2
+    cat "$rec_dir/chezmoi.toml" >&2
+    exit 1
+  }
+  set -- "$rec_dir"/chezmoi.toml.backup.*
+  [[ -f "$1" ]] || {
+    echo "record_added_profiles must leave a backup" >&2
+    exit 1
+  }
+  cmp -s "$1" "$add_cfg.before" || {
+    echo "record_added_profiles must leave a backup holding the original content" >&2
+    exit 1
+  }
+  # (g) adding a profile already present writes nothing and makes no backup.
+  rm -rf "$rec_dir"
+  mkdir "$rec_dir"
+  cp "$add_cfg.before" "$rec_dir/chezmoi.toml"
+  record_case "$rec_dir/chezmoi.toml" dev core,dev,security,kubernetes,backup core,dev,security,kubernetes,backup >/dev/null
+  cmp -s "$add_cfg.before" "$rec_dir/chezmoi.toml" || {
+    echo "adding an already-present profile must not touch the config" >&2
+    exit 1
+  }
+  ! compgen -G "$rec_dir/chezmoi.toml.backup.*" >/dev/null || {
+    echo "adding an already-present profile must not make a backup" >&2
+    exit 1
+  }
+  add_out="$(add_bs plain plan --add-profiles dev 2>&1 || true)"
+  [[ "$add_out" == *"Profiles already include dev; nothing to record."* ]] || {
+    printf 'expected the nothing-to-record message, got: %s\n' "$add_out" >&2
+    exit 1
+  }
+  rm -rf "$add_home" "$rec_dir"
+
   # --- F1: a re-run must not feed the recorded identity back through chezmoi's prompt
   # flags. --promptString is a comma-separated key=value list, so a recorded name an
   # interactive first run accepted (here with ', ' and '"') would make every later

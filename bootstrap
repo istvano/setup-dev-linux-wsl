@@ -7,6 +7,8 @@
 # Options:
 #   --target wsl|linux      must match the detected machine (default: detected)
 #   --profiles CSV          profile list (default: core,dev,security,kubernetes,backup,runtime-docker)
+#   --add-profiles CSV      append profiles to the recorded list (or to the default when
+#                           nothing is recorded yet); not combinable with --profiles
 #   --shell zsh|fish        interactive shell (default: zsh)
 #   --non-interactive       never prompt; requires --git-name and --git-email
 #   --git-name NAME         git user.name (chezmoi prompt "Git user.name")
@@ -31,7 +33,8 @@ PROMPT_SHELL="Interactive shell (never changes the account login shell)"
 
 usage_text() {
   cat <<'USAGE'
-Usage: ./bootstrap plan|apply [--target wsl|linux] [--profiles CSV] [--shell zsh|fish]
+Usage: ./bootstrap plan|apply [--target wsl|linux] [--profiles CSV | --add-profiles CSV]
+                              [--shell zsh|fish]
                               [--non-interactive] [--git-name NAME --git-email EMAIL]
 USAGE
 }
@@ -68,6 +71,7 @@ target=""
 profiles="$DEFAULT_PROFILES"
 shell_choice="zsh"
 profiles_set=0
+add_profiles=""
 shell_set=0
 non_interactive=0
 git_name=""
@@ -83,6 +87,11 @@ while [[ $# -gt 0 ]]; do
       require_value "$1" "${2:-}"
       profiles="$2"
       profiles_set=1
+      shift 2
+      ;;
+    --add-profiles)
+      require_value "$1" "${2:-}"
+      add_profiles="$2"
       shift 2
       ;;
     --shell)
@@ -113,6 +122,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ -z "$add_profiles" || "$profiles_set" -eq 0 ]] || die "Use --profiles or --add-profiles, not both."
+
 # --- Guards: everything is refused here, before any step is printed or run.
 require_bash5
 require_not_root
@@ -123,6 +134,23 @@ if [[ -z "$target" ]]; then
 fi
 [[ "$target" == wsl || "$target" == linux ]] || die "Unknown --target: $target (use wsl or linux)."
 require_target "$target"
+# BASE in its own order, then each profile of ADD not already in it, as CSV. The
+# recorded order is kept so only the end of the recorded line changes.
+merge_profiles() {
+  local add="$2" merged="$1" item
+  local -a items
+  IFS=, read -r -a items <<<"$add"
+  for item in "${items[@]}"; do
+    [[ ",$merged," == *",$item,"* ]] || merged+=",$item"
+  done
+  printf '%s\n' "$merged"
+}
+# The profiles the machine had before --add-profiles; reconcile replaces it by the record.
+base_profiles="$profiles"
+if [[ -n "$add_profiles" ]]; then
+  validate_profiles "$add_profiles"
+  profiles="$(merge_profiles "$base_profiles" "$add_profiles")"
+fi
 validate_profiles "$profiles"
 require_core_profile "$profiles"
 [[ "$shell_choice" == zsh || "$shell_choice" == fish ]] || die "Unknown --shell: $shell_choice (use zsh or fish)."
@@ -163,11 +191,13 @@ reconcile_with_chezmoi_data() {
     ! recorded_email="$(chezmoi_data '.gitEmail')"; then
     die "Cannot read [data] profiles, shell, gitName and gitEmail from $CHEZMOI_CONFIG. Repair or remove the file, then re-run."
   fi
+  base_profiles="$recorded_profiles"
   if ((profiles_set)); then
     [[ "$(sorted_csv "$profiles")" == "$(sorted_csv "$recorded_profiles")" ]] ||
       conflict --profiles "$profiles" "$recorded_profiles" profiles
   else
     profiles="$recorded_profiles"
+    [[ -z "$add_profiles" ]] || profiles="$(merge_profiles "$recorded_profiles" "$add_profiles")"
   fi
   if ((shell_set)); then
     [[ "$shell_choice" == "$recorded_shell" ]] || conflict --shell "$shell_choice" "$recorded_shell" shell
@@ -192,10 +222,43 @@ reconcile_with_chezmoi_data() {
 }
 reconcile_with_chezmoi_data
 
+# chezmoi's promptMultichoiceOnce returns the recorded list whatever the flags say, so
+# a profile added to a machine that already has a record must be written into the
+# record itself, before `chezmoi init` runs. Only the [data] profiles line changes.
+record_added_profiles() {
+  local backup count
+  [[ -n "$add_profiles" && "$profiles" != "$base_profiles" ]] || {
+    [[ -z "$add_profiles" ]] || log "Profiles already include $add_profiles; nothing to record."
+    return 0
+  }
+  ((recorded)) || return 0
+  if [[ "$command_name" == plan ]]; then
+    log "Would record profiles: $profiles"
+    return 0
+  fi
+  count="$(awk '/^\[/ { sec = $0 } sec == "[data]" && /^profiles = / { n++ } END { print n + 0 }' "$CHEZMOI_CONFIG")"
+  [[ "$count" -eq 1 ]] || die "Cannot find [data] profiles in $CHEZMOI_CONFIG; edit it by hand."
+  backup="$(backup_file "$CHEZMOI_CONFIG")"
+  log "Backed up $CHEZMOI_CONFIG to $backup"
+  awk -v list="$profiles" '
+    BEGIN {
+      n = split(list, p, ",")
+      line = "profiles = ["
+      for (i = 1; i <= n; i++) line = line (i > 1 ? ", " : "") "\"" p[i] "\""
+      line = line "]"
+    }
+    /^\[/ { sec = $0 }
+    sec == "[data]" && /^profiles = / { print line; next }
+    { print }' "$CHEZMOI_CONFIG" | atomic_write "$CHEZMOI_CONFIG"
+  log "Recorded profiles in $CHEZMOI_CONFIG: $profiles"
+}
+
 if ((non_interactive)); then
   [[ -n "$git_name" && -n "$git_email" ]] ||
     die "--non-interactive requires --git-name and --git-email."
 fi
+
+record_added_profiles
 
 STEP=0
 step() {
