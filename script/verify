@@ -19,6 +19,8 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=script/lib/common.sh
 source "$ROOT/script/lib/common.sh"
+# shellcheck source=script/lib/gpu.sh
+source "$ROOT/script/lib/gpu.sh"
 
 target=""
 defer_shell_action=0
@@ -106,6 +108,13 @@ if [[ ",$profiles," == *,runtime-docker,* ]]; then
   if [[ "$target" == wsl ]]; then
     check "single container runtime" single_container_runtime
   fi
+fi
+# GPU state for every vendor the profiles select. Outside the runtime-docker block: gpu-cuda
+# needs no Docker. An absent GPU passes with a note (an unplugged eGPU is not a failure);
+# stale and failed fail, with gpu-check's output.
+vendors="$(gpu_vendors_for_profiles "$profiles")"
+if [[ -n "$vendors" ]]; then
+  check "GPU ($vendors)" "$ROOT/script/gpu-check" --target "$target" --vendors "$vendors"
 fi
 if [[ ",$profiles," == *,ai-agents,* || ",$profiles," == *,dev,* ]]; then
   check "agent policy" "$ROOT/script/agent-policy" --profiles "$profiles" --check

@@ -15,9 +15,9 @@
 # and deduplicated; an empty line when none does.
 gpu_vendors_for_profiles() {
   local profile vendor out=","
-  local -a profiles=()
-  IFS=',' read -r -a profiles <<<"$1"
-  for profile in "${profiles[@]}"; do
+  local -a selected=()
+  IFS=',' read -r -a selected <<<"$1"
+  for profile in "${selected[@]}"; do
     vendor=""
     case "$profile" in
       gpu-nvidia | gpu-cuda) vendor=nvidia ;;

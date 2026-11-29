@@ -453,4 +453,34 @@ PNP=intel-nvidia WIN=one LNX=one run --target wsl --vendors nvidia,bogus
 state present 1
 has_line 'failed: unknown GPU vendor bogus'
 
+# verify: the GPU check runs when the profiles select a vendor, and sits OUTSIDE the
+# runtime-docker block, so gpu-cuda alone (no Docker) is still checked.
+VERIFY="$ROOT/script/verify"
+# shellcheck disable=SC2016  # literal text of verify
+assert_match '^source "\$ROOT/script/lib/gpu.sh"$' "$VERIFY"
+# shellcheck disable=SC2016  # literal text of verify
+assert_match '^vendors="\$\(gpu_vendors_for_profiles "\$profiles"\)"$' "$VERIFY"
+# shellcheck disable=SC2016  # literal text of verify
+assert_match '^if \[\[ -n "\$vendors" \]\]; then$' "$VERIFY"
+# shellcheck disable=SC2016  # literal text of verify
+assert_match '^  check "GPU \(\$vendors\)" "\$ROOT/script/gpu-check" --target "\$target" --vendors "\$vendors"$' "$VERIFY"
+in_docker=0
+gpu_lines=0
+while IFS= read -r line; do
+  # shellcheck disable=SC2016  # literal text of verify
+  case "$line" in
+    'if [[ ",$profiles," == *,runtime-docker,* ]]; then') in_docker=1 ;;
+    fi) in_docker=0 ;;
+    *'script/gpu-check'*)
+      ((in_docker == 0)) || fail "verify runs gpu-check inside the runtime-docker block"
+      gpu_lines=$((gpu_lines + 1))
+      ;;
+  esac
+done <"$VERIFY"
+((gpu_lines == 1)) || fail "verify must call script/gpu-check exactly once, found $gpu_lines"
+# shellcheck source=script/lib/gpu.sh
+source "$ROOT/script/lib/gpu.sh"
+[[ "$(gpu_vendors_for_profiles core,gpu-cuda)" == nvidia ]] || fail "core,gpu-cuda must select nvidia"
+[[ -z "$(gpu_vendors_for_profiles core,dev)" ]] || fail "core,dev must select no vendor"
+
 echo 'gpu-check tests passed.'
