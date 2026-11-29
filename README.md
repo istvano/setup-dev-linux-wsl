@@ -42,6 +42,9 @@ must include `core`. Run it as your normal user, never as root. Existing files t
 
 Details: [docs/OPERATIONS.md](docs/OPERATIONS.md), "After the first apply".
 
+Bootstrap also installs the managed MCP policy for Claude Code (`ai-agents`) and Codex
+(`dev`) from `mcp/catalogue.json`; see "Agent policy" in OPERATIONS and ADR-019.
+
 Two commands in `~/.local/bin`: `conn` picks an SSH host from `~/.ssh/config.d/` and
 connects; `llm-relay` (WSL) makes LM Studio on Windows reachable at
 `http://127.0.0.1:1234/v1` while it runs. Shell helpers: `proxyon`/`proxyoff` (private

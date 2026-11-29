@@ -239,6 +239,70 @@ repository (origin ending in `/setup-dev-win`), which has to live on Windows (AD
 The two steps in "After the first apply" apply here too: run `wsl -d dev`, then
 `chsh -s /usr/bin/zsh`, and enrol the SSH key.
 
+## Agent policy (Claude Code and Codex)
+
+`./bootstrap apply` runs `script/agent-policy` (step "agent policy", after "Homebrew
+packages") and `./script/verify` checks it. What is installed where:
+
+| Profile selected | File | Agent |
+| --- | --- | --- |
+| `ai-agents` | `/etc/claude-code/managed-settings.json` | Claude Code |
+| `dev` | `/etc/codex/requirements.toml` | Codex |
+
+Both are rendered from `mcp/catalogue.json` (ADR-019), mode `0644 root:root`. A changed
+existing file is first copied to `<file>.backup.<UTC timestamp>`, with a warning; nothing
+is deleted. Each file is owned whole by the script: any other key in it survives only in
+the backup. Extra Claude Code settings belong in `/etc/claude-code/managed-settings.d/`.
+`./script/agent-policy --profiles CSV --check` reports drift (with up to 20 lines of
+`diff -u` for a differing file) and exits 1 without sudo. It needs python3 3.11+,
+installed by `apt/base.list`; on a bare machine `--check` says it cannot check yet.
+
+**Effect on existing servers.** After the first apply, every Claude Code MCP server
+outside the catalogue is refused, including plugin-supplied servers (often unpinned
+`npx -y ...`) and every HTTP/SSE server (the catalogue has no `serverUrl` entries). In
+Codex a server is disabled unless its config table name equals the catalogue name
+(`context7`, `fetch`, `git`, `sequential-thinking`, `atlassian`, `slack`) and its
+executable and args match exactly. To see what was blocked: `claude mcp list` (blocked
+servers disappear) and Codex's disabled-server report. The apply step logs one line per
+agent when it installs or replaces a file, and none on a no-change run.
+
+On WSL the files are a fallback. The real control is setup-dev-win's
+`C:\Program Files\ClaudeCode\managed-settings.json` with `wslInheritsWindowsSettings:
+true` (Claude Code 2.1.118 or later per its changelog; Anthropic's settings reference
+records no version). `./script/verify --target wsl` prints an INFO line about it. The
+detection parses `/mnt/c/Program Files/ClaudeCode/managed-settings.json` with
+python3 and reads the top-level key only: it reports, it never enforces, and it is never a failure. When a Windows admin document is
+present, Claude Code ignores `/etc/claude-code`.
+
+### Adding a catalogue server
+
+The policy bounds what may be added; it adds nothing. For a server in the catalogue, use
+its exact command, copied from `mcp/catalogue.json`:
+
+```bash
+claude mcp add context7 -- npx -y @upstash/context7-mcp@4.0.2
+```
+
+For Codex, add the matching `[mcp_servers.<name>]` entry to `~/.codex/config.toml` with the
+same command and args. Codex matches the executable exactly: a server configured with a
+full path to `npx` is disabled, so write `command = "npx"`.
+
+### Bumping a pin (three repositories)
+
+When setup-dev-mac's `./script/update-report` flags a newer MCP release, change the same
+command in setup-dev-mac `mcp/managed-settings.json`, setup-dev-win
+`mcp/managed-settings.json` and here in `mcp/catalogue.json`; compare by hand, then re-run
+`./bootstrap apply` (or `script/agent-policy`) and `./script/verify`. Each repository's
+tests check only its own copy.
+
+### Acceptance (by hand)
+
+1. `./script/verify` shows `[OK] agent policy`.
+2. `claude` then `/status` shows the managed source. `claude mcp add` of an unlisted server
+   fails with "not allowed by enterprise policy"; a catalogue server with its exact command
+   works.
+3. An unlisted server in `~/.codex/config.toml` is reported disabled by Codex.
+
 ## Re-running safely
 
 `./bootstrap apply` is safe to re-run and converges on the same state, but it is not

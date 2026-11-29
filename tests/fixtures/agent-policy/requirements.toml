@@ -1,0 +1,41 @@
+# Managed by setup-dev-linux-wsl: script/agent-policy renders this file from
+# mcp/catalogue.json and replaces it whole. Edit the catalogue, not this file.
+# Codex enables an MCP server only when its name and its identity match an entry
+# below: the exact executable and every argument, exactly and in order. Any other
+# server is disabled.
+[mcp_servers]
+
+[mcp_servers.context7.identity]
+command = { executable = "npx", args = [
+  { match = "exact", value = "-y" },
+  { match = "exact", value = "@upstash/context7-mcp@4.0.2" },
+] }
+
+[mcp_servers.fetch.identity]
+command = { executable = "uvx", args = [
+  { match = "exact", value = "mcp-server-fetch@2026.8.18" },
+] }
+
+[mcp_servers.git.identity]
+command = { executable = "uvx", args = [
+  { match = "exact", value = "mcp-server-git@2026.8.18" },
+] }
+
+[mcp_servers.sequential-thinking.identity]
+command = { executable = "npx", args = [
+  { match = "exact", value = "-y" },
+  { match = "exact", value = "@modelcontextprotocol/server-sequential-thinking@2026.7.4" },
+] }
+
+[mcp_servers.atlassian.identity]
+command = { executable = "npx", args = [
+  { match = "exact", value = "-y" },
+  { match = "exact", value = "mcp-remote@0.1.38" },
+  { match = "exact", value = "https://mcp.atlassian.com/v1/sse" },
+] }
+
+[mcp_servers.slack.identity]
+command = { executable = "npx", args = [
+  { match = "exact", value = "-y" },
+  { match = "exact", value = "slack-mcp-server@1.3.0" },
+] }

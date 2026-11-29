@@ -345,6 +345,22 @@ single_container_runtime() {
   return 1
 }
 
+# windows_claude_policy_info: on WSL, Claude Code inherits the Windows managed policy when
+# that file says "wslInheritsWindowsSettings": true (setup-dev-win installs it). Prints one
+# INFO line either way and never fails: the file is root-owned on the Windows side and
+# this distro cannot repair it.
+windows_claude_policy_info() {
+  local file="${WINDOWS_CLAUDE_POLICY:-/mnt/c/Program Files/ClaudeCode/managed-settings.json}"
+  # Top level only, last duplicate wins (json.load); unreadable or malformed counts as absent.
+  if [[ -r "$file" ]] && command_exists python3 &&
+    python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("wslInheritsWindowsSettings") is True else 1)' "$file" 2>/dev/null; then
+    log "Windows Claude Code policy: in place; Claude Code in this distro follows it."
+  else
+    log "Windows Claude Code policy: not found; Claude Code in this distro uses /etc/claude-code, which root here can change. Run setup-dev-win's dotfiles stage."
+  fi
+  return 0
+}
+
 # docker_substrate_verify SCRIPT PROFILES: run `SCRIPT --profiles PROFILES --verify`, but
 # report "not checked" and pass when the docker group is only pending and sudo would need
 # a password (the same rule as docker_usable); verify never prompts.
