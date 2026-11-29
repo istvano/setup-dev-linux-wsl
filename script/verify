@@ -99,6 +99,9 @@ check "vendor apt repositories and packages ($profiles)" "$ROOT/script/apt-vendo
 if [[ ",$profiles," == *,runtime-docker,* ]]; then
   check "Docker Engine (dockerd, docker group, daemon.json)" "$ROOT/script/docker-setup" --profiles "$profiles" --check
   check "Docker usable as $(id -un)" docker_usable
+  if [[ ",$profiles," == *,gpu-nvidia,* ]]; then
+    check "GPU containers (nvidia runtime)" "$ROOT/script/gpu-setup" --profiles "$profiles" --check
+  fi
   check "container substrate" docker_substrate_verify "$ROOT/script/docker-substrate" "$profiles"
   if [[ "$target" == wsl ]]; then
     check "single container runtime" single_container_runtime
