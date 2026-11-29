@@ -477,11 +477,11 @@ Status: accepted, 2026-11-29. Narrows spec sections 7.6 and 7.7 and amends ADR-0
    wins over the file, the file over the defaults. The registry exists only with the
    `kubernetes` profile. Apply checks the subnet against `ip -4 route` (default routes
    skipped) and refuses an overlap, printing the command that records another subnet
-   and the re-run. It starts a stopped registry. It never deletes or recreates anything: drift
-   exits 1 and prints the fix command, with `--profiles <CSV>` appended. Modes: apply,
-   `--dry-run`, `--status`, `--verify`, `--check`. Clusters and anything with data stay
-   project-owned (ADR-010); a project's `k3d.yaml` points at the substrate (OPERATIONS,
-   Docker).
+   and the re-run. It starts a stopped registry. It never deletes or recreates
+   anything: drift exits 1 and prints the fix command, with `--profiles <CSV>`
+   appended. Modes: apply, `--dry-run`, `--status`, `--verify`, `--check`. Clusters and
+   anything with data stay project-owned (ADR-010); a project's `k3d.yaml` points at
+   the substrate (OPERATIONS, Docker).
 7. **First run before the docker group is active.** Group membership applies to new
    sessions, and Ubuntu 26.04 has neither `sg` nor `newgrp`. Until then the substrate
    runs Docker as the operator through `sudo -u <self> -g docker --`, never as root.

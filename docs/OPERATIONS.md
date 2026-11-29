@@ -144,9 +144,9 @@ stops the script, in every mode, naming the line. A variable set in the environm
 still wins over the file, and the file wins over the defaults; a subnet from the file
 is checked like one from the environment.
 
-Before the docker group is active the script runs Docker as you
-through `sudo -u <you> -g docker`. `./script/verify` never prompts: when sudo runs
-without a password it really checks Docker and the substrate through
+Before the docker group is active the script runs Docker as you through
+`sudo -u <you> -g docker`. `./script/verify` never prompts: when sudo runs without a
+password it really checks Docker and the substrate through
 `sudo -n -u <you> -g docker`; when sudo would ask for one, "Docker usable" and
 "container substrate" pass with `not checked: needs sudo (run verify from a new
 session)` indented under their `[OK]` line. Any `not checked:` or `note:` line of a
