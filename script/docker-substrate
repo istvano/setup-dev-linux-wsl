@@ -1,0 +1,460 @@
+#!/usr/bin/env bash
+# Create or reconcile the container substrate for project containers and clusters
+# (profile runtime-docker). A port of setup-dev-mac's script/container-substrate without
+# its Colima VM: here Docker Engine runs natively (script/docker-setup), so three objects
+# remain, tuned once and shared:
+#
+#   the network   one Docker bridge with a pinned subnet
+#   the registry  a shared image cache on loopback (k3d, profile kubernetes)
+#   the builder   a persistent BuildKit builder that survives cluster teardown
+#
+# Everything here is stateless or a cache. Services with data stay with the project
+# that owns them, and nothing in this file creates one.
+#
+#   docker-substrate --profiles CSV [apply]   create or reconcile (default)
+#   docker-substrate --profiles CSV --dry-run print what would run, change nothing
+#   docker-substrate --profiles CSV --status  what exists now
+#   docker-substrate --profiles CSV --verify  exit 1 when the substrate has drifted
+#                                             (--check is the same, for bootstrap plan)
+#
+# Idempotent: every step checks for its object first. Drift (a network on another
+# subnet, a registry published off loopback) is reported with the command that fixes
+# it and exits 1; this script never removes or recreates anything itself.
+#
+# Docker is reached through docker_group_run (script/lib/common.sh): directly when this
+# process has the docker group, else as `sudo -u <self> -g docker` until the new
+# membership takes effect. Never as root.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+
+# The shared network. The subnet is pinned so cluster nodes keep their addresses across
+# recreation; apply refuses one that overlaps a route this machine already has.
+NETWORK="${SUBSTRATE_NETWORK:-k3d-lan}"
+NETWORK_SUBNET="${SUBSTRATE_NETWORK_SUBNET:-172.30.0.0/16}"
+
+# The registry is unauthenticated, so it binds loopback: a port mapping without a host
+# part binds 0.0.0.0, reachable from every network this machine joins.
+REGISTRY="${SUBSTRATE_REGISTRY:-shared-registry}"
+REGISTRY_HOST="${SUBSTRATE_REGISTRY_HOST:-127.0.0.1}"
+REGISTRY_PORT="${SUBSTRATE_REGISTRY_PORT:-5000}"
+
+BUILDER="${SUBSTRATE_BUILDER:-dev}"
+
+MODE="apply"
+PROFILES=""
+REGISTRY_WANTED=1
+DOCKER=""
+K3D=""
+DRIFT=0
+
+usage() {
+  cat <<'EOF' >&2
+Usage: script/docker-substrate --profiles CSV [apply|--dry-run|--status|--verify|--check]
+
+  apply       create or reconcile the substrate (default)
+  --dry-run   print the commands that would run, change nothing
+  --status    report what exists now
+  --verify    exit 1 when the substrate is missing or has drifted (--check: the same)
+
+Environment (all optional):
+  SUBSTRATE_NETWORK        shared Docker network          (k3d-lan)
+  SUBSTRATE_NETWORK_SUBNET pinned subnet                  (172.30.0.0/16)
+  SUBSTRATE_REGISTRY       shared registry name           (shared-registry)
+  SUBSTRATE_REGISTRY_HOST  registry bind address          (127.0.0.1)
+  SUBSTRATE_REGISTRY_PORT  registry port                  (5000)
+  SUBSTRATE_BUILDER        buildx builder name            (dev)
+EOF
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --profiles)
+        require_value "$1" "${2:-}"
+        PROFILES="$2"
+        shift
+        ;;
+      apply) MODE="apply" ;;
+      --dry-run) MODE="dry-run" ;;
+      --status) MODE="status" ;;
+      --verify | --check) MODE="verify" ;;
+      --help | -h)
+        usage
+        exit 0
+        ;;
+      *)
+        usage
+        die "Unknown option: $1"
+        ;;
+    esac
+    shift
+  done
+  [[ -n "$PROFILES" ]] || {
+    usage
+    die "--profiles is required."
+  }
+}
+
+selected() { [[ ",$PROFILES," == *",$1,"* ]]; }
+
+# The command that re-runs this script with the same profiles, for fix hints.
+rerun() { printf './script/docker-substrate --profiles %s' "$PROFILES"; }
+
+docker_cmd() { docker_group_run "$DOCKER" "$@"; }
+k3d_cmd() { docker_group_run "$K3D" "$@"; }
+
+# --- IPv4 arithmetic, for the route-clash scan --------------------------------------
+
+# ipv4_int ADDRESS: print the address as an integer; 1 when it is not dotted-quad IPv4.
+ipv4_int() {
+  local IFS=. o1 o2 o3 o4 octet
+  [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  read -r o1 o2 o3 o4 <<<"$1"
+  for octet in "$o1" "$o2" "$o3" "$o4"; do
+    ((10#$octet <= 255)) || return 1
+  done
+  printf '%d\n' $(((10#$o1 << 24) | (10#$o2 << 16) | (10#$o3 << 8) | 10#$o4))
+}
+
+# cidr_prefix CIDR: print the prefix length; a bare address is a /32.
+cidr_prefix() {
+  local prefix=32
+  [[ "$1" != */* ]] || prefix="${1#*/}"
+  [[ "$prefix" =~ ^[0-9]{1,2}$ ]] || return 1
+  ((10#$prefix <= 32)) || return 1
+  printf '%d\n' $((10#$prefix))
+}
+
+# cidr_overlap A B: 0 when the two IPv4 ranges share an address, 1 when they do not,
+# 2 when either is not IPv4. They overlap exactly when they agree on the shorter prefix.
+cidr_overlap() {
+  local a b pa pb p mask
+  a="$(ipv4_int "${1%/*}")" || return 2
+  b="$(ipv4_int "${2%/*}")" || return 2
+  pa="$(cidr_prefix "$1")" || return 2
+  pb="$(cidr_prefix "$2")" || return 2
+  p=$((pa < pb ? pa : pb))
+  mask=$(((0xFFFFFFFF << (32 - p)) & 0xFFFFFFFF))
+  (((a & mask) == (b & mask)))
+}
+
+# clashing_route ROUTES: print the first line of ROUTES (`ip -4 route show` output)
+# whose destination overlaps NETWORK_SUBNET. Default routes are skipped: 0.0.0.0/0
+# overlaps everything and Docker routes a bridge subnet more specifically anyway. Typed
+# routes (blackhole, unreachable, ...) count; a bare address is a /32.
+clashing_route() {
+  local line dest
+  local -a fields
+  while IFS= read -r line; do
+    IFS=' ' read -r -a fields <<<"$line"
+    ((${#fields[@]} > 0)) || continue
+    dest="${fields[0]}"
+    case "$dest" in
+      blackhole | unreachable | prohibit | throw | unicast) dest="${fields[1]:-}" ;;
+    esac
+    [[ "$dest" != default ]] || continue
+    if cidr_overlap "$NETWORK_SUBNET" "$dest"; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+  done <<<"$1"
+  return 1
+}
+
+# --- What exists (all read-only) -------------------------------------------------------
+
+network_exists() {
+  docker_cmd network inspect "$NETWORK" >/dev/null 2>&1
+}
+
+network_subnet() {
+  docker_cmd network inspect "$NETWORK" \
+    --format '{{ range .IPAM.Config }}{{ .Subnet }}{{ end }}' 2>/dev/null || true
+}
+
+# A registry k3d created is named k3d-$REGISTRY; one made by hand may carry the bare name.
+# The list is captured before grep -q reads it: piped, grep's early exit could kill
+# docker with SIGPIPE, and pipefail would turn a found registry into "absent".
+registry_container() {
+  local names
+  names="$(docker_cmd ps -a --format '{{ .Names }}' 2>/dev/null || true)"
+  grep -qxF -e "k3d-$REGISTRY" -e "$REGISTRY" <<<"$names"
+}
+
+registry_container_name() {
+  local name
+  for name in "k3d-$REGISTRY" "$REGISTRY"; do
+    if docker_cmd inspect --type container "$name" >/dev/null 2>&1; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Every binding must be on REGISTRY_HOST: one on loopback beside one on 0.0.0.0 (or on
+# "", which Docker also reads as every interface) still exposes the registry.
+registry_publishes_loopback() {
+  local name ports found=0
+  name="$(registry_container_name)" || return 1
+  ports="$(docker_cmd inspect --type container --format '{{ json .HostConfig.PortBindings }}' "$name" 2>/dev/null || true)"
+  while [[ "$ports" =~ \"HostIp\":\"([^\"]*)\" ]]; do
+    [[ "${BASH_REMATCH[1]}" == "$REGISTRY_HOST" ]] || return 1
+    found=1
+    ports="${ports#*"${BASH_REMATCH[0]}"}"
+  done
+  ((found))
+}
+
+registry_running() {
+  local name
+  name="$(registry_container_name)" || return 1
+  [[ "$(docker_cmd inspect --type container -f '{{.State.Running}}' "$name" 2>/dev/null || true)" == true ]]
+}
+
+builder_exists() {
+  docker_cmd buildx inspect "$BUILDER" >/dev/null 2>&1
+}
+
+# --- Preconditions -----------------------------------------------------------------------
+
+require_k3d() {
+  K3D="$(command -v k3d 2>/dev/null)" || die "k3d not found; run ./bootstrap apply (Homebrew packages)."
+}
+
+# Resolve docker, settle how to reach it, and prove the daemon answers: a daemon that
+# does not would otherwise read as "every object is absent".
+require_docker_access() {
+  local user state hint=""
+  DOCKER="$(command -v docker 2>/dev/null)" ||
+    die "docker not found; run ./bootstrap apply (script/apt-vendor installs docker-ce)."
+  user="$(id -un)"
+  state="$(docker_group_state "$user")"
+  case "$state" in
+    absent) die "$user is not in the docker group; run ./bootstrap apply." ;;
+    pending)
+      log "Using sudo -g docker: your docker group membership takes effect in the next session."
+      [[ "${DOCKER_GROUP_NONINTERACTIVE:-0}" != "1" ]] ||
+        hint=" With sudo -n, sudo may also need a password (run 'sudo -v' first)."
+      ;;
+  esac
+  docker_cmd info >/dev/null 2>&1 ||
+    die "Cannot reach the Docker daemon; check 'systemctl status docker' (./script/docker-setup configures it).$hint"
+}
+
+# --- Commands, printed by --dry-run and run by apply -------------------------------------
+
+network_create_command() {
+  printf 'docker network create --subnet %q %q\n' "$NETWORK_SUBNET" "$NETWORK"
+}
+
+registry_create_command() {
+  printf 'k3d registry create %q --port %q\n' "$REGISTRY" "$REGISTRY_HOST:$REGISTRY_PORT"
+}
+
+builder_create_command() {
+  printf 'docker buildx create --name %q --driver docker-container --bootstrap\n' "$BUILDER"
+}
+
+do_dry_run() {
+  echo '# The shared network, with a pinned subnet.'
+  network_create_command
+  if ((REGISTRY_WANTED)); then
+    echo
+    echo '# The shared image cache, on loopback.'
+    registry_create_command
+  fi
+  echo
+  echo '# The persistent build cache.'
+  builder_create_command
+  echo
+  echo '# Nothing above is run in --dry-run mode.'
+}
+
+# --- apply ---------------------------------------------------------------------------------
+
+apply_network() {
+  local current routes route
+  if network_exists; then
+    current="$(network_subnet)"
+    if [[ "$current" == "$NETWORK_SUBNET" ]]; then
+      log "Network $NETWORK already exists on $current."
+    else
+      warn "Network $NETWORK exists on $current, not the declared $NETWORK_SUBNET. A Docker network's subnet cannot be changed in place; recreate it deliberately, after checking nothing is attached:"
+      warn "  docker network rm $NETWORK && $(rerun)"
+      DRIFT=$((DRIFT + 1))
+    fi
+    return 0
+  fi
+  routes="$(ip -4 route show)" || die "ip -4 route show failed; cannot check $NETWORK_SUBNET for clashes."
+  if route="$(clashing_route "$routes")"; then
+    die "$route overlaps $NETWORK_SUBNET. Pick another: SUBSTRATE_NETWORK_SUBNET=<cidr> $(rerun)"
+  fi
+  log "Creating network $NETWORK on $NETWORK_SUBNET"
+  docker_cmd network create --subnet "$NETWORK_SUBNET" "$NETWORK"
+}
+
+apply_registry() {
+  local name
+  if registry_container; then
+    name="$(registry_container_name)" || die "Registry $REGISTRY is listed but cannot be inspected."
+    if ! registry_publishes_loopback; then
+      warn "Registry $REGISTRY ($name) is not published on $REGISTRY_HOST only. This unauthenticated image registry is reachable from every network this machine joins. Cached images are lost on recreation but re-pullable:"
+      if [[ "$name" == "k3d-$REGISTRY" ]]; then
+        warn "  k3d registry delete $REGISTRY && $(rerun)"
+      else
+        warn "  docker rm -f $name && $(rerun)"
+      fi
+      DRIFT=$((DRIFT + 1))
+      return 0
+    fi
+    if registry_running; then
+      log "Registry $REGISTRY already exists on $REGISTRY_HOST:$REGISTRY_PORT."
+    else
+      log "Starting registry $REGISTRY ($name)"
+      docker_cmd start "$name" >/dev/null
+    fi
+    return 0
+  fi
+  log "Creating registry $REGISTRY on $REGISTRY_HOST:$REGISTRY_PORT"
+  k3d_cmd registry create "$REGISTRY" --port "$REGISTRY_HOST:$REGISTRY_PORT"
+}
+
+apply_builder() {
+  if builder_exists; then
+    log "Buildx builder $BUILDER already exists."
+    return 0
+  fi
+  log "Creating buildx builder $BUILDER"
+  docker_cmd buildx create --name "$BUILDER" --driver docker-container --bootstrap
+}
+
+do_apply() {
+  # Before anything is created, so a missing k3d cannot leave a half-built substrate.
+  if ((REGISTRY_WANTED)); then require_k3d; fi
+  require_docker_access
+  apply_network
+  if ((REGISTRY_WANTED)); then apply_registry; fi
+  apply_builder
+  ((DRIFT == 0)) || die "$DRIFT substrate object(s) drifted; run the command(s) above. Nothing was removed."
+  echo
+  success "Substrate ready."
+  ((REGISTRY_WANTED)) || return 0
+  cat <<EOF
+
+Per-project clusters are not created here. Keep a k3d.yaml in the project repo so
+its shape is version-controlled, and point it at this substrate:
+
+  network: $NETWORK
+  registries:
+    use:
+      - k3d-$REGISTRY:$REGISTRY_PORT
+
+Bind cluster host ports to loopback too — "$REGISTRY_HOST:8080:80" rather than
+"8080:80" — for the same reason the registry above does.
+EOF
+}
+
+# --- status and verify -----------------------------------------------------------------------
+
+report() { printf '  %-28s %s\n' "$1" "$2"; }
+
+do_status() {
+  local name
+  require_docker_access
+  echo '== Container substrate =='
+  if network_exists; then
+    report "network $NETWORK" "$(network_subnet)"
+  else
+    report "network $NETWORK" 'absent'
+  fi
+  if ((REGISTRY_WANTED)); then
+    if ! command_exists k3d; then
+      report "registry $REGISTRY" 'k3d not found'
+    elif ! registry_container; then
+      report "registry $REGISTRY" 'absent'
+    elif ! registry_publishes_loopback; then
+      report "registry $REGISTRY" "NOT ON $REGISTRY_HOST ONLY"
+    else
+      name="$(registry_container_name)"
+      if registry_running; then
+        report "registry $REGISTRY" "$REGISTRY_HOST:$REGISTRY_PORT ($name, running)"
+      else
+        report "registry $REGISTRY" "$REGISTRY_HOST:$REGISTRY_PORT ($name, stopped)"
+      fi
+    fi
+  fi
+  if builder_exists; then
+    report "builder $BUILDER" 'present'
+  else
+    report "builder $BUILDER" 'absent'
+  fi
+}
+
+# Read-only: one warning per problem, exit 1 if any. A check that always exits 0 gates
+# nothing.
+do_verify() {
+  local failures=0 current
+  require_docker_access
+  if ! network_exists; then
+    warn "Network $NETWORK is absent."
+    failures=$((failures + 1))
+  else
+    current="$(network_subnet)"
+    if [[ "$current" != "$NETWORK_SUBNET" ]]; then
+      warn "Network $NETWORK is on $current, not $NETWORK_SUBNET."
+      failures=$((failures + 1))
+    fi
+  fi
+  if ((REGISTRY_WANTED)); then
+    if ! command_exists k3d; then
+      warn "k3d not found; run ./bootstrap apply (Homebrew packages)."
+      failures=$((failures + 1))
+    fi
+    if ! registry_container; then
+      warn "Registry $REGISTRY is absent."
+      failures=$((failures + 1))
+    elif ! registry_publishes_loopback; then
+      warn "Registry $REGISTRY is not published on $REGISTRY_HOST; it is reachable from every network this machine joins."
+      failures=$((failures + 1))
+    elif ! registry_running; then
+      warn "Registry $REGISTRY is stopped."
+      failures=$((failures + 1))
+    fi
+  fi
+  if ! builder_exists; then
+    warn "Buildx builder $BUILDER is absent, so builds have no persistent cache."
+    failures=$((failures + 1))
+  fi
+  ((failures == 0)) || die "$failures substrate check(s) failed. Run $(rerun)"
+  success 'Substrate matches the declared state.'
+}
+
+main() {
+  parse_args "$@"
+  if ! selected runtime-docker; then
+    log "runtime-docker is not selected; nothing to do."
+    exit 0
+  fi
+  require_not_root
+  if [[ "$NETWORK_SUBNET" != */* ]] || ! cidr_overlap "$NETWORK_SUBNET" "$NETWORK_SUBNET"; then
+    die "SUBSTRATE_NETWORK_SUBNET is not an IPv4 CIDR: $NETWORK_SUBNET"
+  fi
+  if ! selected kubernetes; then
+    REGISTRY_WANTED=0
+    log "Registry skipped: k3d comes from the kubernetes profile, which is not selected."
+  fi
+  case "$MODE" in
+    apply) do_apply ;;
+    dry-run) do_dry_run ;;
+    status) do_status ;;
+    verify) do_verify ;;
+  esac
+}
+
+# Sourcing defines the functions without running anything (tests/docker-substrate.sh).
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

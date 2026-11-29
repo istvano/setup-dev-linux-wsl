@@ -226,3 +226,58 @@ chezmoi_data() {
   command_exists chezmoi || return 1
   chezmoi execute-template "{{ $1 }}"
 }
+
+# --- The docker group ----------------------------------------------------------------
+# script/docker-setup adds the operator to the docker group, but a running process keeps
+# the groups it started with, so the first bootstrap cannot use the membership it just
+# granted. These two helpers bridge that first session.
+
+# docker_group_state [USER]: print "active" when this process already has the docker
+# group, "pending" when USER (default: the current user) is a member but this process
+# predates it, "absent" otherwise. Always returns 0.
+docker_group_state() {
+  local user="${1:-}" members
+  [[ -n "$user" ]] || user="$(id -un)"
+  if [[ " $(id -nG 2>/dev/null || true) " == *" docker "* ]]; then
+    printf 'active\n'
+    return 0
+  fi
+  members="$(getent group docker 2>/dev/null | cut -d: -f4 || true)"
+  if [[ ",$members," == *",$user,"* ]]; then
+    printf 'pending\n'
+  else
+    printf 'absent\n'
+  fi
+  return 0
+}
+
+# docker_group_run CMD [ARG...]: run CMD with the docker group. "active" runs it as is;
+# "pending" runs it as `sudo -u <self> -g docker -- CMD...`, adding -n when
+# DOCKER_GROUP_NONINTERACTIVE=1 so it fails rather than prompts; "absent" refuses.
+# Pass CMD as an absolute path when it comes from Homebrew (resolve it with
+# `command -v`): sudo searches its own secure_path, which has no Homebrew.
+#
+# Why not sg or newgrp: Ubuntu 26.04 ships neither (its login package comes from
+# util-linux; probe of 2026-11-29). `sudo -u <self> -g <group>` works on its sudo-rs
+# 0.2.13 (`id` showed the group as primary) and keeps the operator's HOME, which matters
+# because buildx records builders under ~/.docker/buildx. `sudo docker` would run as root
+# and record the builder in root's home, so it is never used.
+docker_group_run() {
+  local user state
+  user="$(id -un)"
+  state="$(docker_group_state "$user")"
+  case "$state" in
+    active) "$@" ;;
+    pending)
+      if [[ "${DOCKER_GROUP_NONINTERACTIVE:-0}" == "1" ]]; then
+        sudo -n -u "$user" -g docker -- "$@"
+      else
+        sudo -u "$user" -g docker -- "$@"
+      fi
+      ;;
+    *)
+      printf '%s is not in the docker group; run ./bootstrap apply.\n' "$user" >&2
+      return 1
+      ;;
+  esac
+}

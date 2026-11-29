@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+# script/docker-substrate and the docker-group helpers in script/lib/common.sh. Behaviour
+# runs against fakes (docker, k3d, ip, id, getent, sudo) on PATH that keep their state in
+# files under a temporary directory and log every call, so it needs neither Docker, k3d,
+# root nor Linux.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib.sh
+source "$ROOT/tests/lib.sh"
+
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+SCRIPT="$ROOT/script/docker-substrate"
+[[ -x "$SCRIPT" ]] || fail "script/docker-substrate is missing or not executable"
+
+unset SUBSTRATE_NETWORK SUBSTRATE_NETWORK_SUBNET SUBSTRATE_REGISTRY SUBSTRATE_REGISTRY_HOST \
+  SUBSTRATE_REGISTRY_PORT SUBSTRATE_BUILDER DOCKER_GROUP_NONINTERACTIVE
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+bin="$tmp/bin"
+mkdir -p "$bin"
+
+# docker: networks/<name> holds the subnet; containers/<name>/{running,hostip,port};
+# builders/<name> exists. -f/--format and --type are taken out before dispatch.
+cat >"$bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >>"$FAKE_LOG"
+S="$FAKE_STATE"
+mkdir -p "$S/networks" "$S/containers" "$S/builders"
+fmt="" args=()
+while (($#)); do
+  case "$1" in
+    -f | --format | --type)
+      [[ "$1" == --type ]] || fmt="$2"
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+set -- "${args[@]}"
+case "$1" in
+  info) exit 0 ;;
+  network)
+    case "$2" in
+      inspect)
+        [[ -f "$S/networks/$3" ]] || exit 1
+        [[ -z "$fmt" ]] || cat "$S/networks/$3"
+        ;;
+      create) printf '%s\n' "$4" >"$S/networks/$5" ;; # create --subnet CIDR NAME
+      *) exit 2 ;;
+    esac
+    ;;
+  ps) ls "$S/containers" ;;
+  inspect)
+    c="$S/containers/$2"
+    [[ -d "$c" ]] || exit 1
+    case "$fmt" in
+      *PortBindings*) # one binding per line of hostip
+        sep="" json=""
+        while IFS= read -r h; do
+          json+="$sep{\"HostIp\":\"$h\",\"HostPort\":\"$(cat "$c/port")\"}"
+          sep=,
+        done <"$c/hostip"
+        printf '{"5000/tcp":[%s]}\n' "$json"
+        ;;
+      *State.Running*) cat "$c/running" ;;
+      *) printf '[{}]\n' ;;
+    esac
+    ;;
+  start)
+    [[ -d "$S/containers/$2" ]] || exit 1
+    printf 'true\n' >"$S/containers/$2/running"
+    ;;
+  buildx)
+    case "$2" in
+      inspect) [[ -e "$S/builders/$3" ]] ;;
+      create) touch "$S/builders/$4" ;; # create --name NAME ...
+      *) exit 2 ;;
+    esac
+    ;;
+  *) exit 2 ;;
+esac
+FAKE
+# k3d registry create NAME --port HOST:PORT: a running container k3d-NAME on HOST:PORT.
+cat >"$bin/k3d" <<'FAKE'
+#!/usr/bin/env bash
+printf 'k3d %s\n' "$*" >>"$FAKE_LOG"
+[[ "$1 $2" == 'registry create' ]] || exit 2
+name="$3" port=""
+shift 3
+while (($#)); do
+  [[ "$1" != --port ]] || port="${2:-}"
+  shift
+done
+c="$FAKE_STATE/containers/k3d-$name"
+mkdir -p "$c"
+printf '%s\n' "${port%:*}" >"$c/hostip"
+printf '%s\n' "${port##*:}" >"$c/port"
+printf 'true\n' >"$c/running"
+FAKE
+cat >"$bin/ip" <<'FAKE'
+#!/usr/bin/env bash
+[[ "$*" == '-4 route show' ]] || exit 2
+[[ -z "${FAKE_ROUTES:-}" ]] || printf '%s\n' "$FAKE_ROUTES"
+FAKE
+cat >"$bin/id" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+  -nG) printf '%s\n' "$FAKE_GROUPS" ;;
+  -un) printf 'alice\n' ;;
+  *) exit 2 ;;
+esac
+FAKE
+cat >"$bin/getent" <<'FAKE'
+#!/usr/bin/env bash
+[[ "$1 $2" == 'group docker' ]] || exit 2
+printf 'docker:x:999:%s\n' "${FAKE_MEMBERS:-}"
+FAKE
+cat >"$bin/sudo" <<'FAKE'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
+while (($#)); do
+  case "$1" in
+    -n) shift ;;
+    -u | -g) shift 2 ;;
+    --)
+      shift
+      break
+      ;;
+    *) break ;;
+  esac
+done
+exec "$@"
+FAKE
+chmod +x "$bin"/*
+
+LOG="$tmp/fake.log"
+STATE="$tmp/state"
+BASE_ROUTES='default via 172.22.176.1 dev eth0 proto kernel
+172.22.176.0/20 dev eth0 proto kernel scope link src 172.22.180.5
+172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown'
+fresh() {
+  rm -rf "$STATE"
+  mkdir -p "$STATE/networks" "$STATE/containers" "$STATE/builders"
+  : >"$LOG"
+  T_GROUPS='alice sudo docker'
+  T_MEMBERS='alice'
+  T_ROUTES="$BASE_ROUTES"
+}
+PATH_RUN="$bin:$PATH"
+run() {
+  STATUS=0
+  OUT="$(
+    PATH="$PATH_RUN" FAKE_LOG="$LOG" FAKE_STATE="$STATE" FAKE_GROUPS="$T_GROUPS" \
+      FAKE_MEMBERS="$T_MEMBERS" FAKE_ROUTES="$T_ROUTES" "$SCRIPT" "$@" 2>&1
+  )" || STATUS=$?
+}
+# add_container NAME HOSTIP RUNNING
+add_container() {
+  mkdir -p "$STATE/containers/$1"
+  printf '%s\n' "$2" >"$STATE/containers/$1/hostip"
+  printf '5000\n' >"$STATE/containers/$1/port"
+  printf '%s\n' "$3" >"$STATE/containers/$1/running"
+}
+# A complete, correct substrate.
+complete_state() {
+  printf '172.30.0.0/16\n' >"$STATE/networks/k3d-lan"
+  add_container k3d-shared-registry 127.0.0.1 true
+  touch "$STATE/builders/dev"
+}
+PROF=core,runtime-docker,kubernetes
+
+# Usage errors exit 1 and call nothing.
+for args in '' '--bogus' '--profiles' '--profiles --verify' '--verify'; do
+  fresh
+  # shellcheck disable=SC2086  # deliberate split of the argument string
+  run $args
+  [[ "$STATUS" -eq 1 && ! -s "$LOG" ]] || fail "docker-substrate '$args' should exit 1 calling nothing, got $STATUS: $OUT"
+done
+
+# (a) Empty state, group active: all three objects created as declared.
+fresh
+run --profiles "$PROF"
+[[ "$STATUS" -eq 0 ]] || fail "(a) apply failed ($STATUS): $OUT"
+[[ "$(cat "$STATE/networks/k3d-lan")" == 172.30.0.0/16 ]] || fail "(a) network k3d-lan not on 172.30.0.0/16"
+[[ "$(cat "$STATE/containers/k3d-shared-registry/hostip")" == 127.0.0.1 ]] || fail "(a) registry not on 127.0.0.1"
+[[ "$(cat "$STATE/containers/k3d-shared-registry/port")" == 5000 ]] || fail "(a) registry not on port 5000"
+[[ -e "$STATE/builders/dev" ]] || fail "(a) builder dev not created"
+grep -q -- '--driver docker-container --bootstrap' "$LOG" || fail "(a) builder flags: $(cat "$LOG")"
+for text in 'Substrate ready.' 'network: k3d-lan' '- k3d-shared-registry:5000' '127.0.0.1:8080:80'; do
+  [[ "$OUT" == *"$text"* ]] || fail "(a) output lacks '$text': $OUT"
+done
+refute_match '^sudo ' "$LOG"
+run --profiles "$PROF" --verify
+[[ "$STATUS" -eq 0 && "$OUT" == *'Substrate matches the declared state.'* ]] || fail "(a) --verify after apply: $OUT"
+run --profiles "$PROF" --check
+[[ "$STATUS" -eq 0 ]] || fail "(a) --check after apply: $OUT"
+run --profiles "$PROF" --status
+[[ "$STATUS" -eq 0 && "$OUT" == *'172.30.0.0/16'* && "$OUT" == *'127.0.0.1:5000'* && "$OUT" == *'builder dev'* ]] ||
+  fail "(a) --status: $OUT"
+
+# (b) A second apply creates nothing.
+: >"$LOG"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 0 && "$OUT" == *'Substrate ready.'* ]] || fail "(b) second apply: $OUT"
+refute_match 'create' "$LOG"
+
+# (c) Wrong subnet: reported with the fix, never removed; the rest is still built.
+fresh
+printf '10.9.0.0/16\n' >"$STATE/networks/k3d-lan"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'docker network rm k3d-lan'* && "$OUT" != *'Substrate ready.'* ]] ||
+  fail "(c) wrong subnet should exit 1 with the fix: $STATUS $OUT"
+refute_match 'network rm' "$LOG"
+[[ "$(cat "$STATE/networks/k3d-lan")" == 10.9.0.0/16 ]] || fail "(c) the network was changed"
+[[ -e "$STATE/builders/dev" && -d "$STATE/containers/k3d-shared-registry" ]] || fail "(c) the other objects should still be built"
+run --profiles "$PROF" --verify
+[[ "$STATUS" -eq 1 && "$OUT" == *'10.9.0.0/16'* ]] || fail "(c) --verify should flag the subnet: $OUT"
+
+# (d) Registry off loopback: reported with the fix, never removed or started.
+fresh
+printf '172.30.0.0/16\n' >"$STATE/networks/k3d-lan"
+touch "$STATE/builders/dev"
+add_container k3d-shared-registry 0.0.0.0 false
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'k3d registry delete shared-registry'* ]] || fail "(d) off-loopback registry: $STATUS $OUT"
+refute_match 'delete|docker rm|docker start' "$LOG"
+run --profiles "$PROF" --verify
+[[ "$STATUS" -eq 1 && "$OUT" == *'not published on 127.0.0.1'* ]] || fail "(d) --verify should flag loopback: $OUT"
+# One binding on loopback beside one on every interface is still off loopback.
+fresh
+printf '172.30.0.0/16\n' >"$STATE/networks/k3d-lan"
+touch "$STATE/builders/dev"
+add_container k3d-shared-registry 127.0.0.1 true
+printf '0.0.0.0\n' >>"$STATE/containers/k3d-shared-registry/hostip"
+run --profiles "$PROF" --verify
+[[ "$STATUS" -eq 1 && "$OUT" == *'not published on 127.0.0.1'* ]] || fail "(d) a mixed binding should fail --verify: $OUT"
+# A registry under the bare name was not made by k3d: the fix is docker rm -f.
+fresh
+printf '172.30.0.0/16\n' >"$STATE/networks/k3d-lan"
+touch "$STATE/builders/dev"
+add_container shared-registry 0.0.0.0 true
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'docker rm -f shared-registry'* ]] || fail "(d) bare-name registry fix: $STATUS $OUT"
+refute_match 'delete|docker rm|registry create' "$LOG"
+
+# (e) Registry stopped: --verify fails with "stopped", apply starts it.
+fresh
+complete_state
+printf 'false\n' >"$STATE/containers/k3d-shared-registry/running"
+run --profiles "$PROF" --verify
+[[ "$STATUS" -eq 1 && "$OUT" == *stopped* ]] || fail "(e) --verify should flag a stopped registry: $OUT"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 0 ]] || fail "(e) apply failed: $OUT"
+grep -qx 'docker start k3d-shared-registry' "$LOG" || fail "(e) the registry was not started: $(cat "$LOG")"
+run --profiles "$PROF" --verify
+[[ "$STATUS" -eq 0 ]] || fail "(e) --verify after start: $OUT"
+
+# (f) A route inside the subnet stops apply before any network is created.
+fresh
+T_ROUTES="$BASE_ROUTES
+172.30.5.0/24 dev eth1 proto kernel scope link src 172.30.5.2"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'overlaps 172.30.0.0/16'* && "$OUT" == *'SUBSTRATE_NETWORK_SUBNET='* ]] ||
+  fail "(f) a clashing route should stop apply: $STATUS $OUT"
+refute_match 'network create' "$LOG"
+# The override picks a free subnet.
+STATUS=0
+OUT="$(SUBSTRATE_NETWORK_SUBNET=172.31.0.0/16 PATH="$PATH_RUN" FAKE_LOG="$LOG" FAKE_STATE="$STATE" \
+  FAKE_GROUPS="$T_GROUPS" FAKE_MEMBERS="$T_MEMBERS" FAKE_ROUTES="$T_ROUTES" "$SCRIPT" --profiles "$PROF" 2>&1)" || STATUS=$?
+[[ "$STATUS" -eq 0 && "$(cat "$STATE/networks/k3d-lan")" == 172.31.0.0/16 ]] || fail "(f) the subnet override: $STATUS $OUT"
+# A failing ip is a stop, not "no clash".
+printf '#!/usr/bin/env bash\nexit 1\n' >"$tmp/ipfail"
+fresh
+mkdir -p "$tmp/ipbin"
+cp "$tmp/ipfail" "$tmp/ipbin/ip"
+chmod +x "$tmp/ipbin/ip"
+PATH_RUN="$tmp/ipbin:$bin:$PATH"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'ip -4 route show failed'* ]] || fail "(f) a failing ip must stop apply: $STATUS $OUT"
+refute_match 'network create' "$LOG"
+PATH_RUN="$bin:$PATH"
+# A blackhole route counts; the default route never does.
+fresh
+T_ROUTES="$BASE_ROUTES
+blackhole 172.30.9.0/24"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'overlaps 172.30.0.0/16'* ]] || fail "(f) a blackhole route should clash: $OUT"
+
+# (g) Group pending: every docker and k3d call goes through sudo -u alice -g docker.
+fresh
+T_GROUPS='alice sudo'
+run --profiles "$PROF"
+[[ "$STATUS" -eq 0 ]] || fail "(g) pending apply failed: $OUT"
+[[ "$(grep -c 'Using sudo -g docker: your docker group membership takes effect in the next session.' <<<"$OUT")" -eq 1 ]] ||
+  fail "(g) the pending note should appear exactly once: $OUT"
+grep -qE '^sudo -u alice -g docker -- /.*/docker network create' "$LOG" || fail "(g) network create not via sudo -g: $(cat "$LOG")"
+grep -qE '^sudo -u alice -g docker -- /.*/k3d registry create' "$LOG" || fail "(g) k3d not via sudo -g: $(cat "$LOG")"
+grep -qE '^sudo -u alice -g docker -- /.*/docker buildx create' "$LOG" || fail "(g) buildx not via sudo -g: $(cat "$LOG")"
+[[ -z "$(grep '^sudo ' "$LOG" | grep -v '^sudo -u alice -g docker -- ' || true)" ]] ||
+  fail "(g) a sudo call not as alice with group docker: $(cat "$LOG")"
+[[ "$(grep -c '^docker ' "$LOG")" -eq "$(grep -cE '^sudo .*/docker ' "$LOG")" ]] ||
+  fail "(g) a docker call bypassed sudo -g docker: $(cat "$LOG")"
+
+# (g2) The same, non-interactive: sudo -n so nothing can prompt.
+fresh
+T_GROUPS='alice sudo'
+STATUS=0
+OUT="$(DOCKER_GROUP_NONINTERACTIVE=1 PATH="$PATH_RUN" FAKE_LOG="$LOG" FAKE_STATE="$STATE" FAKE_GROUPS="$T_GROUPS" \
+  FAKE_MEMBERS="$T_MEMBERS" FAKE_ROUTES="$T_ROUTES" "$SCRIPT" --profiles "$PROF" 2>&1)" || STATUS=$?
+[[ "$STATUS" -eq 0 ]] || fail "(g2) non-interactive pending apply failed: $OUT"
+grep -q '^sudo ' "$LOG" || fail "(g2) no sudo calls: $(cat "$LOG")"
+[[ -z "$(grep '^sudo ' "$LOG" | grep -v '^sudo -n -u alice -g docker -- ' || true)" ]] ||
+  fail "(g2) every sudo call must carry -n: $(cat "$LOG")"
+
+# (h) Group absent: exit 1 naming the user, no docker call.
+fresh
+T_GROUPS='alice sudo'
+T_MEMBERS='bob'
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'alice is not in the docker group'* ]] || fail "(h) absent group: $STATUS $OUT"
+refute_match '^(docker|k3d|sudo) ' "$LOG"
+
+# (i) runtime-docker not selected: nothing to do, in every mode.
+for mode in '' --verify --check --status --dry-run; do
+  fresh
+  # shellcheck disable=SC2086
+  run --profiles core,dev $mode
+  [[ "$STATUS" -eq 0 && "$OUT" == *'nothing to do'* && ! -s "$LOG" ]] || fail "(i) '$mode' should do nothing: $OUT"
+done
+
+# (j) No kubernetes profile: network and builder only, k3d never called.
+fresh
+run --profiles core,runtime-docker
+[[ "$STATUS" -eq 0 && "$OUT" == *'Registry skipped'* ]] || fail "(j) apply without kubernetes: $STATUS $OUT"
+[[ -f "$STATE/networks/k3d-lan" && -e "$STATE/builders/dev" ]] || fail "(j) network and builder should be created"
+refute_match '^k3d |registry' "$LOG"
+run --profiles core,runtime-docker --verify
+[[ "$STATUS" -eq 0 && "$OUT" == *'Registry skipped'* ]] || fail "(j) --verify without kubernetes: $OUT"
+
+# k3d missing with kubernetes selected: apply and verify fail, apply before any change.
+nobin="$tmp/nobin"
+mkdir -p "$nobin"
+for t in "$bin"/*; do [[ "${t##*/}" == k3d ]] || ln -sf "$t" "$nobin/"; done
+for t in bash env cat grep cut dirname mkdir ls touch; do
+  p="$(command -v "$t" 2>/dev/null || true)"
+  [[ -z "$p" || "$p" != /* ]] || ln -sf "$p" "$nobin/$t"
+done
+fresh
+PATH_RUN="$nobin"
+run --profiles "$PROF"
+[[ "$STATUS" -eq 1 && "$OUT" == *'k3d not found; run ./bootstrap apply (Homebrew packages).'* ]] || fail "k3d missing, apply: $STATUS $OUT"
+[[ ! -s "$LOG" ]] || fail "k3d missing: apply must change nothing: $(cat "$LOG")"
+complete_state
+run --profiles "$PROF" --verify
+[[ "$STATUS" -eq 1 && "$OUT" == *'k3d not found'* ]] || fail "k3d missing, verify: $STATUS $OUT"
+PATH_RUN="$bin:$PATH"
+
+# (k) --dry-run prints the three commands and calls nothing.
+fresh
+run --profiles "$PROF" --dry-run
+[[ "$STATUS" -eq 0 && ! -s "$LOG" ]] || fail "(k) --dry-run called something: $(cat "$LOG")"
+for text in 'docker network create --subnet 172.30.0.0/16 k3d-lan' 'k3d registry create shared-registry --port 127.0.0.1:5000' \
+  'docker buildx create --name dev --driver docker-container --bootstrap'; do
+  [[ "$OUT" == *"$text"* ]] || fail "(k) --dry-run lacks '$text': $OUT"
+done
+
+# (l) Nothing is deleted automatically: the removal commands appear only inside messages.
+code="$tmp/code-lines"
+grep -nE 'network rm|buildx rm|registry delete|docker rm' "$SCRIPT" | grep -vE '^[0-9]+: *#' |
+  grep -vE '(^|[^a-z_])(log|warn|die|printf|echo) ' >"$code" || true
+refute_match 'network rm|buildx rm|registry delete|docker rm' "$code"
+
+# (m) cidr_overlap, from the script sourced without running it.
+overlap() { (
+  # shellcheck source=/dev/null
+  source "$SCRIPT"
+  cidr_overlap "$1" "$2"
+); }
+overlap 172.30.0.0/16 172.30.255.0/24 || fail "(m) 172.30.0.0/16 and 172.30.255.0/24 overlap"
+! overlap 172.30.0.0/16 172.31.0.0/16 || fail "(m) 172.30.0.0/16 and 172.31.0.0/16 do not overlap"
+overlap 172.30.0.0/16 0.0.0.0/0 || fail "(m) 0.0.0.0/0 overlaps everything"
+overlap 10.255.0.0/16 10.0.0.0/8 || fail "(m) 10.0.0.0/8 contains 10.255.0.0/16"
+! overlap 192.168.1.0/24 192.168.2.0/24 || fail "(m) adjacent /24s do not overlap"
+overlap 172.30.0.0/16 172.30.7.9 || fail "(m) a bare address is a /32"
+! overlap 172.30.0.0/16 172.29.255.255 || fail "(m) 172.29.255.255 is outside 172.30.0.0/16"
+
+# docker_group_state, from common.sh: active, pending, absent.
+state() { (
+  PATH="$bin:$PATH" FAKE_GROUPS="$1" FAKE_MEMBERS="$2"
+  export PATH FAKE_GROUPS FAKE_MEMBERS
+  # shellcheck source=script/lib/common.sh
+  source "$ROOT/script/lib/common.sh"
+  docker_group_state "${3:-}"
+); }
+[[ "$(state 'alice docker' '')" == active ]] || fail "docker_group_state: active"
+[[ "$(state 'alice sudo' 'bob,alice')" == pending ]] || fail "docker_group_state: pending"
+[[ "$(state 'alice sudo' 'bob')" == absent ]] || fail "docker_group_state: absent"
+[[ "$(state 'alice sudo' 'alicex')" == absent ]] || fail "docker_group_state: a prefix is not membership"
+[[ "$(state 'alice sudo' 'bob' bob)" == pending ]] || fail "docker_group_state: explicit USER"
+
+echo 'docker-substrate tests passed.'
