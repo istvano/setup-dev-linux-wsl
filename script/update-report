@@ -95,7 +95,7 @@ rate_limit_why='GitHub API rate limit; set GITHUB_TOKEN'
 # $fetch_why when the answer is not a usable 200. The rate limit is its own reason: a
 # 403 whose x-ratelimit-remaining is 0 means "unknown", never "no release".
 fetch() {
-  local url="$1" github="${2:-0}" code
+  local url="$1" github="${2:-0}" code token use_token=0
   local args=(curl -sS --max-time 20 -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}')
   : >"$tmp/headers"
   : >"$tmp/body"
@@ -105,9 +105,17 @@ fetch() {
       return 1
     fi
     args+=(-H 'Accept: application/vnd.github+json')
-    [[ -z "${GITHUB_TOKEN:-}" ]] || args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    # The token goes in on stdin as curl config, never on argv, where ps would show it.
+    [[ -z "${GITHUB_TOKEN:-}" ]] || use_token=1
   fi
-  if ! code="$("${args[@]}" "$url" 2>"$tmp/curl-err")"; then
+  if ((use_token)); then
+    token="${GITHUB_TOKEN//\\/\\\\}"
+    token="${token//\"/\\\"}"
+    code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | "${args[@]}" -K - "$url" 2>"$tmp/curl-err")" || code=""
+  else
+    code="$("${args[@]}" "$url" 2>"$tmp/curl-err")" || code=""
+  fi
+  if [[ -z "$code" ]]; then
     fetch_why="$(head -n 1 "$tmp/curl-err")"
     fetch_why="${fetch_why#curl: }"
     [[ -n "$fetch_why" ]] || fetch_why='network error'
@@ -251,15 +259,16 @@ fi
 
 if command_exists mise; then
   if mise_out="$(mise outdated 2>&1)"; then
-    if [[ -n "${mise_out//[[:space:]]/}" && "$mise_out" != *'up to date'* ]]; then
+    # Nothing printed (exit 0) means everything is current; no wording is matched.
+    if [[ -n "${mise_out//[[:space:]]/}" ]]; then
       printf '%s\n' "$mise_out" | indent
       waiting=$((waiting + 1))
     fi
   else
-    not_checked 'mise outdated runtimes' "$(head -n 1 <<<"$mise_out")"
+    not_checked 'mise runtimes' "$(head -n 1 <<<"$mise_out")"
   fi
 else
-  not_checked 'mise outdated runtimes' 'mise is not on PATH'
+  not_checked 'mise runtimes' 'mise is not on PATH'
 fi
 
 if ((waiting == 0)); then

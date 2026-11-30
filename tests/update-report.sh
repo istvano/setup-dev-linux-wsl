@@ -104,6 +104,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -D) hdr="$2"; shift 2 ;;
     -o) out="$2"; shift 2 ;;
+    -K) [[ "$2" == - ]] && cat >>"$FAKE_CURL_LOG.stdin"; shift 2 ;;
     -w|--max-time|-H) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
@@ -158,6 +159,7 @@ FAKE
 cat >"$T/bin/mise" <<'FAKE'
 #!/usr/bin/env bash
 [[ "$1" == outdated ]] || { echo "fake mise: unexpected: $*" >&2; exit 99; }
+[[ -z "${FAKE_MISE_FAIL:-}" ]] || { echo "$FAKE_MISE_FAIL" >&2; exit 3; }
 cat "${FAKE_MISE_OUTDATED:-/dev/null}"
 FAKE
 cat >"$T/bin/dpkg-query" <<'FAKE'
@@ -172,7 +174,8 @@ reset_world() {
   rm -rf "$T/net"
   mkdir -p "$T/net"
   : >"$T/curl.log"
-  unset FAKE_BREW_MISSING FAKE_BREW_OUTDATED FAKE_APT_UPGRADABLE FAKE_MISE_OUTDATED \
+  rm -f "$T/curl.log.stdin"
+  unset FAKE_BREW_MISSING FAKE_BREW_OUTDATED FAKE_APT_UPGRADABLE FAKE_MISE_OUTDATED FAKE_MISE_FAIL \
     FAKE_CURL_MODE GITHUB_TOKEN
   export FAKE_PROFILES=core,dev
   grep -oE '^[a-z0-9.+-]+' "$ROOT/apt/base.list" >"$T/installed"
@@ -354,18 +357,31 @@ has 'not checked: rhysd/actionlint (GitHub API rate limit; set GITHUB_TOKEN)'
 lacks 'Homebrew 7.0.16 is current'
 lacks 'rhysd/actionlint v1.7.12 is current'
 
-# GITHUB_TOKEN: sent to api.github.com only when set.
+# GITHUB_TOKEN: reaches curl on stdin, never on argv; absent when unset.
 reset_world
 run_report
 refute_match 'Authorization' "$T/curl.log"
+[[ ! -s "$T/curl.log.stdin" ]] || fail 'stdin was used with no token set'
 reset_world
 export GITHUB_TOKEN=sekrit-token
 run_report
 unset GITHUB_TOKEN
-assert_match 'Authorization: Bearer sekrit-token' "$T/curl.log"
-refute_match 'Authorization.*(registry\.npmjs|pypi|raw\.githubusercontent)' "$T/curl.log"
+assert_match 'Authorization: Bearer sekrit-token' "$T/curl.log.stdin"
+refute_match 'sekrit|Authorization' "$T/curl.log"
 refute_match 'sekrit' <(printf '%s' "$out")
+[[ "$(grep -c 'api.github.com' "$T/curl.log")" == "$(grep -c 'Authorization' "$T/curl.log.stdin")" ]] ||
+  fail 'the token is not sent exactly to each api.github.com call'
 assert_match '--max-time 20' "$T/curl.log"
 [[ "$(grep -vc -e '--max-time 20' "$T/curl.log")" == 0 ]] || fail 'a curl call lacks --max-time 20'
+
+# mise: empty output is current; a failing mise is not checked.
+reset_world
+run_report
+lacks 'mise runtimes'
+has 'Nothing declared is waiting to upgrade.'
+reset_world
+FAKE_MISE_FAIL='mise: network down' run_report
+expect "mise fail exit" 0 "$rc"
+has 'not checked: mise runtimes (mise: network down)'
 
 echo 'update-report script tests passed.'
