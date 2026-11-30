@@ -321,8 +321,8 @@ The two steps in "After the first apply" apply here too: run `wsl -d dev`, then
 
 `script/test-install` bootstraps from nothing, bootstraps again, verifies from a new
 login shell and smoke-tests Docker (ADR-021). It changes the machine it runs on, so it
-refuses unless `/etc/setup-dev-test-machine` exists (setup-dev-win's
-`script/test-vm.ps1` creates the Hyper-V VM that has it and runs this) or
+refuses unless `/etc/setup-dev-test-machine` exists (setup-dev-win's `script/test-vm.ps1` (W6, setup-dev-win PR #12)
+creates the Hyper-V VM that has it and runs this) or
 `SETUP_DEV_TEST_MACHINE=1` is set. It refuses as root and needs passwordless sudo.
 
 In another throwaway Linux (never your own machine), as a normal user:
@@ -334,8 +334,9 @@ SETUP_DEV_TEST_MACHINE=1 ./script/test-install [--profiles core,runtime-docker,k
 Steps print `==> bootstrap`, `==> second apply (idempotence)`, `==> verify (new login
 shell)` and the smoke headers. Reading the result: the last line is
 `setup-dev-test-install: PASS` (exit 0) or `setup-dev-test-install: FAIL (<step>)` with
-`<step>` one of `bootstrap`, `second apply`, `verify`, `smoke` (exit 1); the lines above it
-say why. `FAIL (internal)` means an unexpected error; read the output above it. A line
+`<step>` one of `bootstrap`, `second apply`, `verify`, `smoke` (exit non-zero: 1 for a step
+failure); the lines above it
+say why. `FAIL (internal)` means an unexpected error (it keeps the original non-zero status); read the output above it. A line
 beginning `not checked:` is a half that could not run (smoke needs `runtime-docker`; the
 k3d cluster needs `kubernetes`); it is not a pass for that half. If the Default Switch
 subnet overlaps the substrate default, `note: substrate subnet overridden to <cidr>

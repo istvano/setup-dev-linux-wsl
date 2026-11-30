@@ -706,8 +706,8 @@ need no human between starting it and reading the result.
 
 1. **Each repository owns its half.** `script/test-install` here defines what a good
    install is and runs in any throwaway Linux. The Hyper-V harness that creates the VM and
-   runs `test-install` in it lives in setup-dev-win (`script/test-vm.ps1`, ADR-031 there),
-   not here: Hyper-V needs Windows administration rights and this repository does not
+   runs `test-install` in it lives in setup-dev-win (setup-dev-win's `script/test-vm.ps1` (W6, setup-dev-win PR #12);
+   setup-dev-win's W6 ADR), not here: Hyper-V needs Windows administration rights and this repository does not
    manage Windows. L6's acceptance is that harness's run, not a local one.
 2. **The marker rule.** `test-install` refuses (via `die`) unless `/etc/setup-dev-test-machine`
    exists or `SETUP_DEV_TEST_MACHINE=1`, and refuses as root. The harness writes the marker
@@ -756,10 +756,11 @@ need no human between starting it and reading the result.
    stay well inside it, and a rate-limited pull is `FAIL (smoke)`. The tag is the design's;
    this is a throwaway check, not a pinned workload.
 7. **Operator-facing and test-only knobs.** Operator-facing: `SETUP_DEV_TEST_MACHINE`,
-   `--profiles`. Test-only (they exist so the repository's tests need no VM):
+   `--profiles`, and `TEST_INSTALL_CLOUDINIT_TIMEOUT` (an override the operator may use on a
+   slow first boot; tests use it too). Test-only (they exist so the repository's tests need no VM):
    `TEST_INSTALL_MARKER`, `TEST_INSTALL_ROUTES_CMD`, `TEST_INSTALL_SKIP_SMOKE`,
    `TEST_INSTALL_LOCKS_HELD_CMD`, `TEST_INSTALL_LOCK_FILES`, `TEST_INSTALL_LOCK_TIMEOUT`,
-   `TEST_INSTALL_LOCK_INTERVAL`, `TEST_INSTALL_CLOUDINIT_TIMEOUT` and the
+   `TEST_INSTALL_LOCK_INTERVAL` and the
    `TEST_INSTALL_SMOKE_*` intervals and timeouts.
 
 **Consequences.** CI covers the scripts' logic with mocks (`tests/test-install.sh`); the
