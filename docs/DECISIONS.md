@@ -818,21 +818,31 @@ CI installs. setup-dev-mac has a `script/update-report` for the same reason.
    `not checked: <what> (<why>)`, never silence and never a pass. One connection failure
    (host unknown, refused, timed out) short-circuits the remaining network checks as
    `not checked: ... (network unreachable)`. A GitHub rate limit is its own reason, never
-   read as "no release". A 200 that is not JSON is `response was not JSON`.
+   read as "no release". A 200 that is not JSON is `response was not JSON`. A catalogue
+   launcher with no known registry is `no registry for <launcher>`; a catalogue or
+   workflow directory that yields no pins is `none parsed`. "Nothing waiting" is claimed
+   only when every source of that section answered.
 3. **Five sections, in this order:** `== Declared but not installed ==`,
    `== Waiting to upgrade ==`, `== Pinned tools ==`, `== MCP catalogue ==`,
    `== CI toolchain ==`. Profiles and shell come from the chezmoi data `./bootstrap`
    recorded, as verify reads them; without it the script stops with the same guidance.
 4. **Waiting to upgrade is limited to what is declared:** Homebrew formulae in the rendered
    Brewfile, apt packages in `apt/base.list` and the selected `apt/vendor.list` rows, and
-   mise runtimes through `mise outdated --json` (`{}` when current; plain output has
-   wording to match). The apt and Homebrew listings are as fresh as the last `apt update`
-   and Homebrew auto-update; the report refreshes neither (`HOMEBREW_NO_AUTO_UPDATE=1`).
+   mise runtimes through `mise outdated --no-header`. Not `--json`: its object is keyed by
+   tool name, so `java = ["temurin-25", "temurin-21", "temurin-17"]` collapses into one
+   entry. The plain rows are read from stdout only (mise writes "All tools are up to date"
+   to stderr, so empty stdout is current) and the exit status alone decides failure. mise
+   runs from `$HOME`, so a project's `mise.toml` is not read, under `timeout 120`, which
+   bounds its own network. Only declared names are matched, so a newer dependency of a
+   declared package (a metapackage's, say) is not listed. The apt and Homebrew listings
+   are as fresh as the last `apt update` and Homebrew auto-update; the report refreshes
+   neither (`HOMEBREW_NO_AUTO_UPDATE=1`), and with no apt package lists it says so.
 5. **Pins are compared to stable releases only.** A stale pin is a `warn` with the bump
    instruction; a current one is `success`. A "latest" with a `-` suffix is not offered
    (`not checked: ... (latest is a prerelease: ...)`), and a prerelease is never newer than
-   its own base. GitHub's `/releases/latest`, npm's `latest` dist-tag and PyPI's
-   `info.version` are stable by construction.
+   its own base. GitHub's `/releases/latest` excludes prereleases and PyPI's
+   `info.version` is the newest stable; npm's `latest` dist-tag is normally stable, and a
+   `-` suffix is refused regardless.
 6. **Two copies of the MCP catalogue, compared.** Each repository keeps its own catalogue
    (ADR-019). The report fetches setup-dev-mac's `mcp/managed-settings.json` from `main` and
    compares the ordered `serverCommand` arrays as exact JSON: a reordered file is not
@@ -843,8 +853,9 @@ CI installs. setup-dev-mac has a `script/update-report` for the same reason.
    keeps each warning with the details under it.
 9. **No cleanup section.** This repository never removes packages, so there is nothing to
    list; setup-dev-mac's equivalent has no counterpart here.
-10. **Test seams.** `MCP_CATALOGUE` and `BREW_LOCK` override the catalogue and Homebrew pin
-    files for the tests only; they are not operator settings.
+10. **Test seams.** `MCP_CATALOGUE`, `BREW_LOCK`, `WORKFLOW_DIR` and `APT_LISTS_DIR`
+    override the catalogue, the Homebrew pin file, the CI workflows and apt's package
+    lists for the tests only; they are not operator settings.
 
 Rejected: folding the checks into verify (it must not need the network); a CI job (it
 cannot see the installed machine); an auto-bump or lock-file writer (a pin changes by a

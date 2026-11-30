@@ -22,7 +22,9 @@ verify does. Sections, in order:
    --upgradable` limited to packages in `apt/base.list` and the selected `apt/vendor.list`
    rows (a note says the lists are as fresh as the last `apt update`); `mise outdated`.
 3. **Pinned tools**: `homebrew/brew.lock` tag against Homebrew's latest release; when newer,
-   say to bump tag AND commit together and re-run `script/install-homebrew`.
+   say to bump tag AND commit together (the commit `git ls-remote` gives for the tag); a
+   fresh clone proves it (CI integration, `script/test-install`), since
+   `script/install-homebrew` never re-clones an existing install.
 4. **MCP catalogue**: each pinned package in `mcp/catalogue.json` against npm or PyPI latest
    (resolver `npx` → npm, `uvx` → PyPI; scoped npm names encoded); and divergence from
    setup-dev-mac's `mcp/managed-settings.json` on `main` (raw.githubusercontent.com),

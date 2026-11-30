@@ -364,27 +364,39 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   --no-upgrade`), `script/apt-base --check`, `script/apt-vendor --check`. A
   `[WARN] ... not satisfied` lists what is missing; run `./bootstrap apply`.
 - `== Waiting to upgrade ==`: declared Homebrew formulae, declared apt packages and mise
-  runtimes with a newer version. Upgrade deliberately (`brew upgrade <name>`,
-  `sudo apt-get install --only-upgrade <name>`, `mise upgrade`). The apt list is as fresh
-  as your last `apt update`; the report refreshes nothing.
+  runtimes with a newer version (mise is asked from your home directory, so a project's
+  `mise.toml` is not read, and given 120 seconds). Only declared names are matched: a
+  newer dependency of a declared package, such as a metapackage's, is not listed.
+  Upgrade deliberately: `./bootstrap apply` brings Homebrew formulae and the apt base list
+  current; vendor apt packages need
+  `sudo apt-get update && sudo apt-get install --only-upgrade <name>`; mise runtimes need
+  `mise upgrade`. The apt list is as fresh as your last `apt update`; the report refreshes
+  nothing, and with no apt package lists at all it says `not checked`. The section ends
+  `[OK] Nothing declared is waiting to upgrade.` only when every source answered;
+  otherwise `Nothing waiting among the sources checked; N not checked (above).`
 - `== Pinned tools ==`: `homebrew/brew.lock` against Homebrew's latest release. Stale: bump
-  `tag` AND `commit` together, then run `script/install-homebrew`.
+  `tag` AND `commit` together (the commit the tag resolves to:
+  `git ls-remote https://github.com/Homebrew/brew refs/tags/<tag>`); a fresh clone proves
+  it (CI integration, `script/test-install`). This machine is already current through
+  `brew update`.
 - `== MCP catalogue ==`: each npm and PyPI pin in `mcp/catalogue.json` against its
   registry, then the divergence from setup-dev-mac's `mcp/managed-settings.json`. Stale
   pin: bump it in `mcp/catalogue.json` and keep the Mac's catalogue in step. Divergence
   prints `only here:` and `only on the Mac:` server commands; reconcile one copy with the
   other (each repository keeps its own).
 - `== CI toolchain ==`: tool versions installed by `.github/workflows/` and actions pinned
-  by SHA, against their latest GitHub releases. Bump the `@version`, `CHEZMOI_VERSION`, or
-  the action's SHA together with its `# vX` comment.
+  by SHA, against their latest GitHub releases. Bump the `@version`, `CHEZMOI_VERSION` AND
+  `CHEZMOI_SHA256` together, or the action's SHA together with its `# vX` comment.
 
 `not checked: <what> (<why>)` means that source could not be read (and is not a pass):
 `network unreachable` (one connection failure stops the remaining network checks),
-`response was not JSON`, `HTTP <code>`, or `GitHub API rate limit; set GITHUB_TOKEN`. Set
+`response was not JSON`, `HTTP <code>`, `GitHub API rate limit; set GITHUB_TOKEN`,
+`no registry for <launcher>` (a catalogue launcher other than npx or uvx) or `none parsed`
+(the catalogue or the workflows yielded no pins). Set
 `GITHUB_TOKEN` to lift GitHub's 60 requests an hour; it is sent to api.github.com only, on
 curl's stdin, never on a command line. A prerelease "latest" is never offered. There is no
-cleanup section: this repository never removes packages. `MCP_CATALOGUE` and `BREW_LOCK`
-exist for the tests only.
+cleanup section: this repository never removes packages. `MCP_CATALOGUE`, `BREW_LOCK`,
+`WORKFLOW_DIR` and `APT_LISTS_DIR` exist for the tests only.
 
 ## Agent policy (Claude Code and Codex)
 
