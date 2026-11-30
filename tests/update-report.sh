@@ -21,16 +21,21 @@ expect() {
   fi
 }
 
-# catalogue_pins: scoped package and trailing URL argument (Review Focus 3).
+# catalogue_pins: scoped package, and a URL entry as a "url" row with no version.
 expect "catalogue_pins" "$(printf '%s\n' \
   $'npm\t@upstash/context7-mcp\t4.9.1' \
   $'pypi\tmcp-server-fetch\t2026.11.27' \
   $'pypi\tmcp-server-git\t2026.11.27' \
   $'npm\t@modelcontextprotocol/server-sequential-thinking\t2.2.0' \
-  $'npm\tmcp-remote\t0.17.2' \
+  $'url\tatlassian\t' \
   $'npm\tslack-mcp-server\t1.3.0')" "$(catalogue_pins "$FX/catalogue.json")"
+# A trailing argument after the package, such as a URL, is ignored (Review Focus 3).
+PT="$(mktemp -d)"
+printf '%s\n' '[{"name": "foo", "command": ["npx", "-y", "foo@1.2.3", "https://example.invalid/sse"]}]' >"$PT/trailing.json"
+expect "catalogue_pins trailing argument" $'npm\tfoo\t1.2.3' "$(catalogue_pins "$PT/trailing.json")"
+rm -r -- "$PT"
 
-# The real catalogue parses to one pin per server.
+# The real catalogue parses to one row per server.
 real="$(catalogue_pins "$ROOT/mcp/catalogue.json" | wc -l)"
 expect "real catalogue pin count" "$(jq 'length' "$ROOT/mcp/catalogue.json")" "${real//[[:space:]]/}"
 
@@ -53,6 +58,13 @@ jq '.allowedMcpServers += [{"serverUrl":"https://mcp.example.test/sse"}]' "$FX/m
 expect "serverUrl entry on the Mac" \
   'only on the Mac: {"serverUrl":"https://mcp.example.test/sse"}' \
   "$(mac_divergence "$FX/catalogue.json" "$PT/mac-url.json")"
+# A URL entry here is compared as {"serverUrl": ...}: a different URL is divergence.
+jq '.allowedMcpServers |= map(if .serverUrl then {serverUrl: "https://mcp.atlassian.com/v1/sse"} else . end)' \
+  "$FX/mac-identical.json" >"$PT/mac-v1.json"
+expect "URL entry differs, both directions" "$(printf '%s\n' \
+  'only here: {"serverUrl":"https://mcp.atlassian.com/v2/mcp"}' \
+  'only on the Mac: {"serverUrl":"https://mcp.atlassian.com/v1/sse"}')" \
+  "$(mac_divergence "$FX/catalogue.json" "$PT/mac-v1.json")"
 rm -r -- "$PT"
 
 # workflow_pins.
@@ -231,11 +243,12 @@ reset_world() {
   while IFS=$'\t' read -r registry package version; do
     if [[ "$registry" == npm ]]; then
       serve "https://registry.npmjs.org/${package//\//%2F}" "{\"dist-tags\":{\"latest\":\"$version\"}}"
-    else
+    elif [[ "$registry" == pypi ]]; then
       serve "https://pypi.org/pypi/$package/json" "{\"info\":{\"version\":\"$version\"}}"
     fi
   done < <(catalogue_pins "$ROOT/mcp/catalogue.json")
-  jq '{allowedMcpServers: map({serverCommand: .command})}' "$ROOT/mcp/catalogue.json" >"$T/mac.json"
+  jq '{allowedMcpServers: map(if .url then {serverUrl: .url} else {serverCommand: .command} end)}' \
+    "$ROOT/mcp/catalogue.json" >"$T/mac.json"
   serve 'https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/managed-settings.json' "$(cat "$T/mac.json")"
   local name pinned
   while IFS=$'\t' read -r _ name pinned; do
@@ -290,7 +303,9 @@ expect "baseline exit" 0 "$rc"
 headers="$(grep -E '^== ' <<<"$out")"
 expect "headers" "$(printf '%s\n' '== Declared but not installed ==' '== Waiting to upgrade ==' \
   '== Pinned tools ==' '== MCP catalogue ==' '== CI toolchain ==')" "$headers"
-lacks 'not checked:'
+# The one line no update can clear: a remote URL has no version to check.
+expect "baseline: only the URL entry is not checked" \
+  'not checked: atlassian (remote URL, no version pin)' "$(grep 'not checked:' <<<"$out")"
 lacks '[WARN]'
 has 'homebrew/brew.lock'
 has 'Homebrew (homebrew/brew.lock) 7.0.18 is current.'
@@ -431,6 +446,17 @@ lacks 'install-homebrew'
 serve 'https://api.github.com/repos/Homebrew/brew/releases/latest' '{"tag_name":"7.1.0-rc1"}'
 run_report
 lacks '[WARN]'
+
+# MCP catalogue: a URL entry is reported once as not checked, and no request is made
+# for it: neither a registry lookup nor the endpoint itself.
+reset_world
+run_report
+has 'not checked: atlassian (remote URL, no version pin)'
+has 'MCP catalogue matches setup-dev-mac'
+refute_match 'mcp-remote' "$T/curl.log"
+refute_match 'mcp\.atlassian\.com' "$T/curl.log"
+# The log is not empty, so the refutations above saw real requests.
+assert_match 'registry\.npmjs\.org' "$T/curl.log"
 
 # MCP catalogue: a stale pin, an unknown registry, divergence from the Mac copy.
 reset_world

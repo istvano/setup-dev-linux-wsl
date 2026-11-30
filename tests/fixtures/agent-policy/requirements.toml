@@ -1,8 +1,8 @@
 # Managed by setup-dev-linux-wsl: script/agent-policy renders this file from
 # mcp/catalogue.json and replaces it whole. Edit the catalogue, not this file.
 # Codex enables an MCP server only when its name and its identity match an entry
-# below: the exact executable and every argument, exactly and in order. Any other
-# server is disabled.
+# below: the exact executable and every argument, exactly and in order, or the
+# exact URL. Any other server is disabled.
 [mcp_servers]
 
 [mcp_servers.context7.identity]
@@ -28,11 +28,7 @@ command = { executable = "npx", args = [
 ] }
 
 [mcp_servers.atlassian.identity]
-command = { executable = "npx", args = [
-  { match = "exact", value = "-y" },
-  { match = "exact", value = "mcp-remote@0.17.2" },
-  { match = "exact", value = "https://mcp.atlassian.com/v1/sse" },
-] }
+url = "https://mcp.atlassian.com/v2/mcp"
 
 [mcp_servers.slack.identity]
 command = { executable = "npx", args = [

@@ -28,12 +28,7 @@
       ]
     },
     {
-      "serverCommand": [
-        "npx",
-        "-y",
-        "mcp-remote@0.17.2",
-        "https://mcp.atlassian.com/v1/sse"
-      ]
+      "serverUrl": "https://mcp.atlassian.com/v2/mcp"
     }
   ],
   "deniedMcpServers": []

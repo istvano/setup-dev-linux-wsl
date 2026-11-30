@@ -384,13 +384,14 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   it (CI integration, `script/test-install`). This machine is already current through
   `brew update`.
 - `== MCP catalogue ==`: each npm and PyPI pin in `mcp/catalogue.json` against its
-  registry, then the divergence from setup-dev-mac's `mcp/managed-settings.json`. A pin
+  registry (a URL entry has no pin: it prints `not checked: atlassian (remote URL, no
+  version pin)` and makes no request), then the divergence from setup-dev-mac's `mcp/managed-settings.json`. A pin
   npm has deprecated or PyPI has yanked is stale whatever its number says
   (`<package> <pin> is deprecated on npm: <message>; latest is <latest>`, or
   `is yanked on PyPI`): a package that changes version scheme can pin a number higher
   than its new latest. Stale
   pin: bump it in `mcp/catalogue.json` and keep the Mac's catalogue in step. Divergence
-  prints `only here:` and `only on the Mac:` server commands; reconcile one copy with the
+  prints `only here:` and `only on the Mac:` server commands or URLs; reconcile one copy with the
   other (each repository keeps its own).
 - `== CI toolchain ==`: tool versions installed by `.github/workflows/` and actions pinned
   by SHA, against their latest GitHub releases. Bump the `@version`, `CHEZMOI_VERSION` AND
@@ -426,10 +427,10 @@ installed by `apt/base.list`; on a bare machine `--check` says it cannot check y
 
 **Effect on existing servers.** After the first apply, every Claude Code MCP server
 outside the catalogue is refused, including plugin-supplied servers (often unpinned
-`npx -y ...`) and every HTTP/SSE server (the catalogue has no `serverUrl` entries). In
+`npx -y ...`) and every HTTP/SSE server outside the catalogue. In
 Codex a server is disabled unless its config table name equals the catalogue name
 (`context7`, `fetch`, `git`, `sequential-thinking`, `atlassian`, `slack`) and its
-executable and args match exactly. To see what was blocked: `claude mcp list` (blocked
+executable and args match exactly, or its URL matches exactly. To see what was blocked: `claude mcp list` (blocked
 servers disappear) and Codex's disabled-server report. The apply step logs one line per
 agent when it installs or replaces a file, and none on a no-change run.
 
@@ -444,7 +445,7 @@ present, Claude Code ignores `/etc/claude-code`.
 ### Adding a catalogue server
 
 The policy bounds what may be added; it adds nothing. For a server in the catalogue, use
-its exact command, copied from `mcp/catalogue.json`:
+its exact command, or its exact URL, copied from `mcp/catalogue.json`:
 
 ```bash
 claude mcp add context7 -- npx -y @upstash/context7-mcp@4.9.1
@@ -453,6 +454,27 @@ claude mcp add context7 -- npx -y @upstash/context7-mcp@4.9.1
 For Codex, add the matching `[mcp_servers.<name>]` entry to `~/.codex/config.toml` with the
 same command and args. Codex matches the executable exactly: a server configured with a
 full path to `npx` is disabled, so write `command = "npx"`.
+
+### Moving Atlassian off mcp-remote (ADR-023)
+
+`atlassian` is now the URL `https://mcp.atlassian.com/v2/mcp`; the old
+`npx -y mcp-remote@0.17.2 ...` servers no longer match the policy. Remove them first,
+then add the URL and sign in:
+
+```bash
+claude mcp remove atlassian
+claude mcp add --transport http -s user atlassian https://mcp.atlassian.com/v2/mcp
+claude mcp login atlassian
+
+codex mcp remove atlassian
+codex mcp add atlassian --url https://mcp.atlassian.com/v2/mcp
+codex mcp login atlassian
+```
+
+When both logins work, delete `~/.mcp-auth`, where mcp-remote kept its tokens, if nothing else
+on this machine uses mcp-remote (other clients, such as Claude Desktop or Cursor, may keep
+their sign-ins there). Deleting the files does not revoke the old grant at Atlassian: revoke
+the old mcp-remote authorization under Connected apps in your Atlassian account settings.
 
 ### Bumping a pin (three repositories)
 
