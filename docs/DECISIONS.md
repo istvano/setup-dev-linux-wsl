@@ -856,6 +856,20 @@ CI installs. setup-dev-mac has a `script/update-report` for the same reason.
 10. **Test seams.** `MCP_CATALOGUE`, `BREW_LOCK`, `WORKFLOW_DIR` and `APT_LISTS_DIR`
     override the catalogue, the Homebrew pin file, the CI workflows and apt's package
     lists for the tests only; they are not operator settings.
+11. **A mise row whose current version equals its latest is not waiting.** mise lists a
+    channel that resolves to itself (`rust stable stable stable`) as outdated, although
+    an upgrade would change nothing. Counting it made the all-clear unreachable on any
+    machine with Rust, so such rows are skipped. (Added 2026-11-30.)
+12. **A pin the registry has withdrawn is stale, whatever its number says.** When the
+    pinned version's npm metadata carries a non-empty `versions[<pin>].deprecated`, the
+    report warns `<package> <pin> is deprecated on npm: <message>; latest is <latest>`
+    with the bump instruction, without consulting the version comparison. PyPI's JSON
+    exposes `yanked` per file of `releases[<pin>]`, so a yanked pin is reported the same
+    way (`is yanked on PyPI`, with its `yanked_reason` when there is one). The case that
+    exposed the gap: `@modelcontextprotocol/server-sequential-thinking` returned from date
+    versions to semver and npm deprecated every date version, so the pinned 2026.7.4
+    compared higher than the new latest 2.2.0 and the report called it current.
+    (Added 2026-11-30.)
 
 Rejected: folding the checks into verify (it must not need the network); a CI job (it
 cannot see the installed machine); an auto-bump or lock-file writer (a pin changes by a

@@ -367,7 +367,9 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   `[WARN] ... not satisfied` lists what is missing; run `./bootstrap apply`.
 - `== Waiting to upgrade ==`: declared Homebrew formulae, declared apt packages and mise
   runtimes with a newer version (mise is asked from your home directory, so a project's
-  `mise.toml` is not read, and given 120 seconds). Only declared names are matched: a
+  `mise.toml` is not read, and given 120 seconds; a row whose current version equals its
+  latest, such as `rust stable stable stable`, changes nothing and is not listed). Only
+  declared names are matched: a
   newer dependency of a declared package, such as a metapackage's, is not listed.
   Upgrade deliberately: `./bootstrap apply` brings Homebrew formulae and the apt base list
   current; vendor apt packages need
@@ -382,7 +384,11 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   it (CI integration, `script/test-install`). This machine is already current through
   `brew update`.
 - `== MCP catalogue ==`: each npm and PyPI pin in `mcp/catalogue.json` against its
-  registry, then the divergence from setup-dev-mac's `mcp/managed-settings.json`. Stale
+  registry, then the divergence from setup-dev-mac's `mcp/managed-settings.json`. A pin
+  npm has deprecated or PyPI has yanked is stale whatever its number says
+  (`<package> <pin> is deprecated on npm: <message>; latest is <latest>`, or
+  `is yanked on PyPI`): a package that changes version scheme can pin a number higher
+  than its new latest. Stale
   pin: bump it in `mcp/catalogue.json` and keep the Mac's catalogue in step. Divergence
   prints `only here:` and `only on the Mac:` server commands; reconcile one copy with the
   other (each repository keeps its own).

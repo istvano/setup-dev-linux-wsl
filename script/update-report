@@ -8,7 +8,8 @@
 #   Declared but not installed   Homebrew bundle, apt base list, vendor apt repositories
 #   Waiting to upgrade           declared formulae, declared apt packages, mise runtimes
 #   Pinned tools                 homebrew/brew.lock against Homebrew's latest release
-#   MCP catalogue                mcp/catalogue.json pins against npm and PyPI, and its
+#   MCP catalogue                mcp/catalogue.json pins against npm and PyPI (a pin
+#                                npm deprecated or PyPI yanked is stale), and its
 #                                divergence from setup-dev-mac's copy
 #   CI toolchain                 versions pinned in .github/workflows against their
 #                                latest GitHub releases
@@ -303,6 +304,9 @@ if command_exists mise; then
   if ((mise_status == 0)); then
     while IFS=$' \t' read -r name _ current latest _; do
       [[ -n "$name" ]] || continue
+      # mise lists a channel that resolves to itself (`rust stable stable stable`) as
+      # outdated; nothing would change, so it is not waiting.
+      [[ "$current" != "$latest" ]] || continue
       printf '  mise     %s: %s -> %s\n' "$name" "${current:-?}" "${latest:-?}"
       waiting=$((waiting + 1))
     done <<<"$mise_out"
@@ -365,8 +369,16 @@ while IFS=$'\t' read -r registry package pinned; do
   if [[ -z "$pinned" ]]; then
     not_checked "$package" 'no version is pinned'
   elif fetch "$url"; then
-    check_latest "$package" "$pinned" "$(jq -r "$filter" "$tmp/body")" \
-      "Bump $package in mcp/catalogue.json (and keep setup-dev-mac's catalogue in step)."
+    latest="$(jq -r "$filter" "$tmp/body")"
+    bump="Bump $package in mcp/catalogue.json (and keep setup-dev-mac's catalogue in step)."
+    retired="$(pin_retired "$registry" "$pinned" "$tmp/body")"
+    if [[ -n "$retired" ]]; then
+      # Withdrawn by the registry: stale whatever the version numbers say.
+      report_warn "$package $pinned is $retired; latest is ${latest:-unknown}."
+      log "$bump"
+    else
+      check_latest "$package" "$pinned" "$latest" "$bump"
+    fi
   else
     not_checked "$package" "$fetch_why"
   fi

@@ -1,0 +1,15 @@
+{
+  "info": { "name": "mcp-server-fetch", "version": "2026.11.27" },
+  "releases": {
+    "2026.1.1": [
+      { "filename": "mcp_server_fetch-2026.1.1.tar.gz", "yanked": true, "yanked_reason": null }
+    ],
+    "2026.8.18": [
+      { "filename": "mcp_server_fetch-2026.8.18-py3-none-any.whl", "yanked": true, "yanked_reason": "Fetches  any URL\nwithout the robots check" },
+      { "filename": "mcp_server_fetch-2026.8.18.tar.gz", "yanked": true, "yanked_reason": "Fetches  any URL\nwithout the robots check" }
+    ],
+    "2026.11.27": [
+      { "filename": "mcp_server_fetch-2026.11.27.tar.gz", "yanked": false, "yanked_reason": null }
+    ]
+  }
+}

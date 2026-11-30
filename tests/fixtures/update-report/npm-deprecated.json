@@ -1,0 +1,12 @@
+{
+  "name": "@modelcontextprotocol/server-sequential-thinking",
+  "dist-tags": { "latest": "2.2.0" },
+  "versions": {
+    "2026.7.4": {
+      "version": "2026.7.4",
+      "deprecated": "Date-based versions are no longer published. This package has resumed semantic versioning at 1.0.0: install the latest version."
+    },
+    "2.1.0": { "version": "2.1.0", "deprecated": "" },
+    "2.2.0": { "version": "2.2.0" }
+  }
+}

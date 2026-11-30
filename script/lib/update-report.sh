@@ -92,3 +92,29 @@ version_newer() {
   top="$(printf '%s\n%s\n' "$a_base" "$b_base" | sort -V | tail -n 1)"
   [[ "$top" == "$b_base" ]]
 }
+
+# pin_retired REGISTRY PIN METADATA_FILE: prints why the registry has withdrawn PIN, or
+# nothing. npm: a non-empty versions[PIN].deprecated, as "deprecated on npm: <message>".
+# PyPI: any file of releases[PIN] with yanked true, as "yanked on PyPI" plus its
+# yanked_reason when it has one. A withdrawn pin is stale whatever version_newer says: a
+# package that changes its version scheme (2026.7.4 -> 2.2.0) compares lower numerically.
+pin_retired() {
+  case "$1" in
+    npm)
+      jq -r --arg v "$2" '
+        .versions[$v].deprecated? // empty
+        | select(type == "string" and length > 0)
+        | "deprecated on npm: " + gsub("\\s+"; " ")
+      ' "$3"
+      ;;
+    pypi)
+      jq -r --arg v "$2" '
+        [.releases[$v][]? | select(.yanked == true)]
+        | select(length > 0)
+        | (.[0].yanked_reason // "" | gsub("\\s+"; " ")) as $why
+        | "yanked on PyPI" + (if $why == "" then "" else ": " + $why end)
+      ' "$3"
+      ;;
+    *) return 0 ;;
+  esac
+}
