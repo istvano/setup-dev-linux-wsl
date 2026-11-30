@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Prove a first install in a throwaway machine: bootstrap, bootstrap again (idempotence),
+# then verify from a new login shell. Runs inside the VM that setup-dev-win creates; it
+# refuses anywhere else, because bootstrap changes the machine.
+#
+# Usage: script/test-install [--profiles CSV]
+#
+# Environment:
+#   SETUP_DEV_TEST_MACHINE=1   accept this machine as a test machine without the marker file
+#   TEST_INSTALL_MARKER        marker path override (tests only; default /etc/setup-dev-test-machine)
+#   TEST_INSTALL_ROUTES_CMD    command printing `ip -4 route` text (tests only)
+#   TEST_INSTALL_SKIP_SMOKE=1  skip the smoke step (tests only)
+#
+# The last line printed is `setup-dev-test-install: PASS` or `... FAIL (<step>)`; the exit
+# status is 0 only for PASS.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+# shellcheck source=script/lib/test-install.sh
+source "$ROOT/script/lib/test-install.sh"
+
+profiles=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profiles)
+      require_value "$1" "${2:-}"
+      profiles="$2"
+      shift 2
+      ;;
+    *) die "Usage: script/test-install [--profiles CSV]" ;;
+  esac
+done
+
+marker="${TEST_INSTALL_MARKER:-/etc/setup-dev-test-machine}"
+if [[ ! -e "$marker" && "${SETUP_DEV_TEST_MACHINE:-}" != 1 ]]; then
+  die "Refusing to run: this is not a test machine ($marker is absent and SETUP_DEV_TEST_MACHINE is not 1). bootstrap changes the machine it runs on."
+fi
+require_not_root
+
+DEFAULT_SUBNET=172.30.0.0/16
+
+# The Hyper-V Default Switch re-picks its subnet at each host boot and can land inside the
+# substrate's default; docker-substrate refuses that, rightly. Choose a free /16 instead.
+routes="$(bash -c "${TEST_INSTALL_ROUTES_CMD:-ip -4 route}" 2>/dev/null)" || routes=""
+subnet="$(substrate_subnet_choice "$routes" "$DEFAULT_SUBNET")" ||
+  die "No free /16 in 172.16.0.0/12 for the substrate network; routes:
+$routes"
+if [[ "$subnet" != "$DEFAULT_SUBNET" ]]; then
+  printf 'note: substrate subnet overridden to %s (Default Switch uses %s this boot)\n' \
+    "$subnet" "$(routes_overlapping "$routes" "$DEFAULT_SUBNET" | head -n 1)"
+fi
+export SUBSTRATE_NETWORK_SUBNET="$subnet"
+
+result() {
+  if [[ "$1" == PASS ]]; then
+    printf 'setup-dev-test-install: PASS\n'
+    exit 0
+  fi
+  printf 'setup-dev-test-install: FAIL (%s)\n' "$1"
+  exit 1
+}
+
+bootstrap_args=(apply --target linux --non-interactive
+  --git-name "setup-dev test" --git-email "test-install@example.invalid")
+[[ -z "$profiles" ]] || bootstrap_args+=(--profiles "$profiles")
+
+# cloud-init runs apt and starts services at first boot; bootstrap racing it deadlocks on
+# the apt lock and on service starts. Wait for it where it exists.
+if command -v cloud-init >/dev/null 2>&1; then
+  cloud-init status --wait >/dev/null || printf 'cloud-init reported a problem; continuing.\n' >&2
+fi
+
+cd "$ROOT"
+printf '==> bootstrap\n'
+./bootstrap "${bootstrap_args[@]}" || result bootstrap
+printf '==> second apply (idempotence)\n'
+./bootstrap "${bootstrap_args[@]}" || result "second apply"
+
+# verify runs in a new login session. bootstrap added the user to the docker group, and
+# only a session started after that sees it as active. `sudo -u USER -i` starts one the way
+# a fresh login would (initgroups reads /etc/group again, login shell profile runs) and
+# needs the passwordless sudo the test machine has; `bash -lc` would keep this process's
+# stale groups. The subnet is set inside the command because sudo resets the environment.
+printf '==> verify (new login shell)\n'
+verify_cmd="cd $(printf %q "$ROOT") && SUBSTRATE_NETWORK_SUBNET=$(printf %q "$subnet") ./script/verify --target linux"
+sudo -n -u "$(id -un)" -i bash -c "$verify_cmd" || result verify
+
+# run_smoke: Task 2 replaces this body with the Docker smoke step.
+run_smoke() {
+  if [[ "${TEST_INSTALL_SKIP_SMOKE:-}" == 1 ]]; then
+    printf 'not checked: smoke (TEST_INSTALL_SKIP_SMOKE)\n'
+    return 0
+  fi
+  printf 'not checked: smoke (not implemented yet)\n'
+}
+run_smoke || result smoke
+
+result PASS

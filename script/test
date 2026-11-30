@@ -19,6 +19,7 @@ TESTS=(
   docker-substrate
   gpu-setup
   gpu-check
+  test-install
   agent-policy
   render-brewfile
   homebrew
