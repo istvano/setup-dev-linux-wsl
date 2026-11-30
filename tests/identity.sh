@@ -26,6 +26,10 @@ command -v ssh-keygen >/dev/null 2>&1 || {
 TMP="$(mktemp -d)"
 AGENT_PID=""
 trap '[[ -z "$AGENT_PID" ]] || kill "$AGENT_PID" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+diagnose() {
+  printf 'identity tests: %s\n' "$*" >&2
+  exit 1
+}
 mkdir -p "$TMP/bin"
 printf '#!/bin/sh\necho "stub ssh: offline" >&2\nexit 255\n' >"$TMP/bin/ssh"
 chmod +x "$TMP/bin/ssh"
@@ -139,6 +143,7 @@ expect 'no chezmoi config' 1 'gitSigningMethod'
 
 # --- A passphrase key never prompts: identity reports "not checked" instead.
 NC_SIGN='not checked: commit signing (the key has a passphrase and no ssh-agent holds it; run ssh-add, then verify again)'
+NC_ONLY='not checked: commit signing (the key is only in an ssh-agent and no agent holds it; run ssh-add, then verify again)'
 NC_GH='not checked: GitHub authentication (the key has a passphrase and no ssh-agent holds it)'
 write_gitconfig() { # write_gitconfig HOME SIGNINGKEY
   cat >"$1/.gitconfig" <<EOF
@@ -181,18 +186,50 @@ refute 'locked key, ssh-add exits 2' '[FAIL]'
 # A key:: literal is agent-only: not held means not checked.
 h="$(locked_home "$LITERAL")"
 run_identity "$h"
-expect 'key:: literal, not held' 0 "$NC_SIGN"
+expect 'key:: literal, not held' 0 "$NC_ONLY"
 refute 'key:: literal, not held' '[FAIL]'
+
+# ssh-add absent from PATH (a PATH of only the stub dir plus the tools identity needs).
+mkdir -p "$TMP/minbin"
+for tool in bash env git ssh-keygen awk sed grep cat dirname mktemp rm head tr find chezmoi sh timeout; do
+  tp="$(command -v "$tool" 2>/dev/null || true)"
+  [[ -n "$tp" ]] && ln -sf "$tp" "$TMP/minbin/$tool"
+done
+h="$(locked_home)"
+rc=0
+out="$(env -u XDG_CONFIG_HOME -u SSH_AUTH_SOCK HOME="$h" GIT_CONFIG_NOSYSTEM=1 PATH="$TMP/bin:$TMP/minbin" \
+  timeout 20 "$IDENTITY" --check 2>&1 </dev/null)" || rc=$?
+expect 'ssh-add absent from PATH' 0 "$NC_SIGN"
+refute 'ssh-add absent from PATH' '[FAIL]'
+
+# A corrupt key is not "locked": it fails with the real error, never "not checked".
+h="$(new_home ssh with-key)"
+printf 'test@example.invalid %s\n' "$(cut -d' ' -f1,2 "$TMP/key.pub")" >"$h/.config/git/allowed_signers"
+# shellcheck disable=SC2088 # git expands the literal ~/ itself
+write_gitconfig "$h" '~/.ssh/id_ed25519.pub'
+printf 'garbage\n' >"$h/.ssh/id_ed25519"
+run_identity "$h"
+expect 'corrupt key' 1 '[FAIL]'
+refute 'corrupt key' 'not checked: commit signing'
+
+# Agent-only: a .pub signing key with no private file, not held.
+h="$(locked_home)"
+cp "$TMP/lockedkey.pub" "$h/lonely.pub"
+write_gitconfig "$h" "$h/lonely.pub"
+run_identity "$h"
+expect 'pub only, not held' 0 "$NC_ONLY"
+refute 'pub only, not held' '[FAIL]'
 
 # Held by an agent: the full check runs, no false "not checked".
 ASKPASS="$TMP/askpass"
 printf '#!/bin/sh\necho secret\n' >"$ASKPASS"
 chmod +x "$ASKPASS"
-agent_env="$(ssh-agent -s)"
-AGENT_PID="$(sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p' <<<"$agent_env")"
-AGENT_SOCK="$(sed -n 's/^SSH_AUTH_SOCK=\([^;]*\);.*/\1/p' <<<"$agent_env")"
+AGENT_SOCK="$TMP/agent.sock"
+ssh-agent -a "$AGENT_SOCK" >"$TMP/agent.out" 2>&1 || diagnose "ssh-agent could not start: $(cat "$TMP/agent.out")"
+AGENT_PID="$(sed -n 's/^SSH_AGENT_PID=\([0-9][0-9]*\);.*/\1/p' "$TMP/agent.out")"
+[[ -n "$AGENT_PID" ]] || diagnose "no agent pid in: $(cat "$TMP/agent.out")"
 SSH_AUTH_SOCK="$AGENT_SOCK" SSH_ASKPASS="$ASKPASS" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 \
-  ssh-add "$TMP/lockedkey" </dev/null >/dev/null 2>&1
+  ssh-add "$TMP/lockedkey" </dev/null >"$TMP/add.out" 2>&1 || diagnose "ssh-add failed: $(cat "$TMP/add.out")"
 
 h="$(locked_home)"
 RUN_SOCK="$AGENT_SOCK" run_identity "$h"
@@ -218,5 +255,15 @@ h="$(new_home none with-key)"
 : >"$h/.gitconfig"
 run_identity "$h"
 expect 'unlocked key, github offline' 0 'Could not confirm GitHub'
+
+# A private key with no .pub, held by the agent, is recognised through its embedded public key.
+h="$(locked_home)"
+rm -f "$h/.ssh/id_ed25519.pub"
+# shellcheck disable=SC2088 # git expands the literal ~/ itself
+write_gitconfig "$h" '~/.ssh/id_ed25519'
+RUN_SOCK="$AGENT_SOCK" run_identity "$h"
+# exit 1 is the missing .pub from check_ssh_key; the signing step itself must pass.
+expect 'private key, no .pub, held' 1 'A signed commit was created and verified.'
+refute 'private key, no .pub, held' 'not checked: commit signing'
 
 echo 'identity tests passed.'

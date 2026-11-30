@@ -457,8 +457,10 @@ including every signed commit. Start one in the shell (`eval "$(ssh-agent -s)"`)
 `script/identity` (and so `script/verify`) never asks for the passphrase. When the key has
 one and no ssh-agent holds it, the commit-signing and GitHub steps print `not checked:`
 instead of running and the identity check still passes; run `ssh-add` (it asks once),
-then verify again to exercise them. Under setup-dev-win's `verify.ps1` there is no
-terminal to ask on, so run `ssh-add` in a distro shell first.
+then verify again to exercise them. Under setup-dev-win's `verify.ps1` (a new login shell
+with no `SSH_AUTH_SOCK`, since this repository starts no agent on a fixed socket) the two
+steps stay `not checked` unless an agent is reachable from a new login shell; exercise them
+by running `./script/verify` in the same distro shell right after `ssh-add`.
 
 Per-host SSH settings go in `~/.ssh/config.d/`, which the managed config includes first.
 Nothing in there is managed or tracked.

@@ -25,6 +25,11 @@ from the TTY, and a failure would still read as a signing defect.
   ssh-agent holds it; run ssh-add, then verify again)` and count no failure; the commit is
   never attempted. The GitHub check likewise prints `not checked: GitHub authentication
   (the key has a passphrase and no ssh-agent holds it)` instead of the enrol warning.
+- "Locked" means only that `ssh-keygen -y -P ''` reported `incorrect passphrase`; a corrupt or
+  unreadable key is treated as usable so signing runs and fails with the real error. A `key::`
+  literal, or a `.pub` with no private file beside it, is agent-only and prints `not checked:
+  commit signing (the key is only in an ssh-agent and no agent holds it; run ssh-add, then
+  verify again)` when no agent holds it.
 - Unlocked, or held by an agent: both checks run exactly as today; a real signing failure
   still fails.
 - `not checked:` lines start at column 0 so verify's `check()` shows them under [OK].
