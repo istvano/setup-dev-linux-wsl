@@ -71,6 +71,8 @@ if command -v cloud-init >/dev/null 2>&1; then
   cloud-init status --wait >/dev/null || printf 'cloud-init reported a problem; continuing.\n' >&2
 fi
 
+wait_for_apt_locks || result bootstrap
+
 cd "$ROOT"
 printf '==> bootstrap\n'
 ./bootstrap "${bootstrap_args[@]}" || result bootstrap

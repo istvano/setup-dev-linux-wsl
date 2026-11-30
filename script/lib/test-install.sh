@@ -54,3 +54,37 @@ substrate_subnet_choice() {
   done
   return 1
 }
+
+# apt_locks_held: 0 when any process holds a dpkg or apt lock. TEST_INSTALL_LOCKS_HELD_CMD
+# replaces the probe in tests. Uses fuser when present (it reports holders without taking
+# the lock); otherwise `flock -n` fails on a held lock. Both run through sudo: the lock
+# files are root-owned.
+apt_locks_held() {
+  local lock files=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock)
+  if [[ -n "${TEST_INSTALL_LOCKS_HELD_CMD:-}" ]]; then
+    bash -c "$TEST_INSTALL_LOCKS_HELD_CMD"
+    return
+  fi
+  for lock in "${files[@]}"; do
+    [[ -e "$lock" ]] || continue
+    if command -v fuser >/dev/null 2>&1; then
+      ! sudo -n fuser "$lock" >/dev/null 2>&1 || return 0
+    else
+      sudo -n flock -n "$lock" true >/dev/null 2>&1 || return 0
+    fi
+  done
+  return 1
+}
+
+# wait_for_apt_locks: poll every TEST_INSTALL_LOCK_INTERVAL (5) seconds until no lock is
+# held; fail after TEST_INSTALL_LOCK_TIMEOUT (600) seconds.
+wait_for_apt_locks() {
+  local timeout="${TEST_INSTALL_LOCK_TIMEOUT:-600}" interval="${TEST_INSTALL_LOCK_INTERVAL:-5}" start=$SECONDS
+  while apt_locks_held; do
+    if ((SECONDS - start >= timeout)); then
+      printf 'apt locks still held after %ss\n' "$timeout" >&2
+      return 1
+    fi
+    sleep "$interval"
+  done
+}

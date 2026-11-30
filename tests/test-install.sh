@@ -159,6 +159,19 @@ run_case -- --profiles core,dev
 run_case -- --bogus
 ((rc != 0)) || fail "an unknown option must fail"
 
+# apt locks: a holder that releases after one poll lets bootstrap run; one that never
+# releases fails the bootstrap step with bootstrap not run.
+echo 0 >"$tmp/polls"
+holder="n=\$(cat $tmp/polls); echo \$((n + 1)) >$tmp/polls; ((n < 1))"
+run_case "TEST_INSTALL_LOCKS_HELD_CMD=$holder" TEST_INSTALL_LOCK_INTERVAL=0 --
+((rc == 0)) || fail "released lock should pass: $out"
+[[ "$(cat "$tmp/polls")" == 2 ]] || fail "lock should be polled twice, got $(cat "$tmp/polls")"
+((($(bootstrap_count)) == 2)) || fail "bootstrap should run after the lock is released"
+run_case TEST_INSTALL_LOCKS_HELD_CMD=true TEST_INSTALL_LOCK_TIMEOUT=1 TEST_INSTALL_LOCK_INTERVAL=1 --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "stuck lock: rc=$rc $(last_line)"
+grep -q 'apt locks still held after 1s' <<<"$out" || fail "lock reason line missing: $out"
+((($(bootstrap_count)) == 0)) || fail "bootstrap must not run while locks are held"
+
 # Subnet clash: the override reaches every step and the note is printed.
 run_case "TEST_INSTALL_ROUTES_CMD=printf '172.30.16.0/20 dev eth0\n'" --
 ((rc == 0)) || fail "clash case failed: $out"
