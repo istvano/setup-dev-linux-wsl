@@ -28,6 +28,7 @@ TESTS=(
   bootstrap
   llm-relay
   shell-helpers
+  update-report
 )
 
 for test in "${TESTS[@]}"; do

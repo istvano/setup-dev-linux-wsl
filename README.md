@@ -75,6 +75,8 @@ proxy file) and the oh-my-zsh git shortcuts (`gst`, `gco`, ...). See OPERATIONS.
 
 `./script/test-install` proves a first install in a throwaway machine. setup-dev-win's `script/test-vm.ps1`, built in its W6 (PR #12), runs it in a Hyper-V VM (ADR-021).
 
+`./script/update-report` is a read-only report of what an update would change and which pins have gone stale: Homebrew's release, the MCP catalogue, CI's toolchain (needs the network; ADR-022).
+
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)

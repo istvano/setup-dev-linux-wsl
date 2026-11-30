@@ -38,9 +38,6 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
       setup-dev-win's `verify.ps1` shows "OK Claude Code managed policy".
 - [ ] L6 `test-install` (script built in PR #20; acceptance pending setup-dev-win's
       test-vm run): done when `script/test-vm.ps1` (W6) prints PASS; ADR-021.
-- [ ] L6 `update-report`: still open.
-- [ ] L6 addition: `update-report` covers the MCP catalogue pins in `mcp/catalogue.json`
-      (the Mac's already does).
 - [ ] W7 (both repositories): the LM Studio bridge, `local-llm` profile (spec 8.2).
 
 ## Milestone 1 follow-ups
