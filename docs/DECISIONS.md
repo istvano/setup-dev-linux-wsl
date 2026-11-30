@@ -880,7 +880,7 @@ reviewed commit).
 
 Status: accepted, 2026-11-30. Follows setup-dev-mac ADR-059 and setup-dev-win ADR-032.
 Design: `docs/superpowers/specs/2026-11-30-atlassian-direct-design.md`. Supersedes
-ADR-019 point 1 only where it says every entry is an exact command, and point 8 only where
+ADR-019 point 1 and points 3-4 only where they describe every entry as a command, and point 8 only where
 it says the catalogue has no `serverUrl` entry. ADR-019 is otherwise unchanged.
 
 1. **Two entry kinds.** `atlassian` was `npx -y mcp-remote@0.17.2 https://mcp.atlassian.com/v1/sse`,

@@ -391,7 +391,7 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   `is yanked on PyPI`): a package that changes version scheme can pin a number higher
   than its new latest. Stale
   pin: bump it in `mcp/catalogue.json` and keep the Mac's catalogue in step. Divergence
-  prints `only here:` and `only on the Mac:` server commands; reconcile one copy with the
+  prints `only here:` and `only on the Mac:` server commands or URLs; reconcile one copy with the
   other (each repository keeps its own).
 - `== CI toolchain ==`: tool versions installed by `.github/workflows/` and actions pinned
   by SHA, against their latest GitHub releases. Bump the `@version`, `CHEZMOI_VERSION` AND
@@ -471,7 +471,10 @@ codex mcp add atlassian --url https://mcp.atlassian.com/v2/mcp
 codex mcp login atlassian
 ```
 
-When both logins work, delete `~/.mcp-auth`, where mcp-remote kept its tokens.
+When both logins work, delete `~/.mcp-auth`, where mcp-remote kept its tokens, if nothing else
+on this machine uses mcp-remote (other clients, such as Claude Desktop or Cursor, may keep
+their sign-ins there). Deleting the files does not revoke the old grant at Atlassian: revoke
+the old mcp-remote authorization under Connected apps in your Atlassian account settings.
 
 ### Bumping a pin (three repositories)
 

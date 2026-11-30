@@ -59,11 +59,11 @@ expect "serverUrl entry on the Mac" \
   'only on the Mac: {"serverUrl":"https://mcp.example.test/sse"}' \
   "$(mac_divergence "$FX/catalogue.json" "$PT/mac-url.json")"
 # A URL entry here is compared as {"serverUrl": ...}: a different URL is divergence.
-jq '.allowedMcpServers |= map(if .serverUrl then {serverUrl: "https://mcp.atlassian.com/v1/mcp"} else . end)' \
+jq '.allowedMcpServers |= map(if .serverUrl then {serverUrl: "https://mcp.atlassian.com/v1/sse"} else . end)' \
   "$FX/mac-identical.json" >"$PT/mac-v1.json"
 expect "URL entry differs, both directions" "$(printf '%s\n' \
   'only here: {"serverUrl":"https://mcp.atlassian.com/v2/mcp"}' \
-  'only on the Mac: {"serverUrl":"https://mcp.atlassian.com/v1/mcp"}')" \
+  'only on the Mac: {"serverUrl":"https://mcp.atlassian.com/v1/sse"}')" \
   "$(mac_divergence "$FX/catalogue.json" "$PT/mac-v1.json")"
 rm -r -- "$PT"
 
