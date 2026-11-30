@@ -23,6 +23,14 @@ record owned by the operator. Follow-up:
 ## Milestone 3
 
 - [x] L4: `gpu-check`, `gpu-setup` and the `gpu-cuda` profile (ADR-020, PR #17).
+      Accepted on the `dev` distro, 2026-11-30, RTX 4090 in a Razer Core X V2 (OPERATIONS
+      acceptance 1-5): verify green with `gpu-nvidia`; `gpu-check --container` present, the
+      container sees the same UUID; ollama reports `library=CUDA` on the 4090; eGPU detached
+      and WSL restarted gives `absent` with the note and verify green. Not exercised:
+      `./bootstrap apply` while detached. Check 5 found that re-attaching while Windows
+      runs leaves the GPU absent in Windows itself (no NVIDIA PnP device), so gpu-check
+      reports `absent`, not `stale`, and a Windows restart is the recovery; `stale` is
+      covered by fixtures only.
 - [ ] setup-dev-win's verify reports the NVIDIA driver version (spec 7.2); setup-dev-win's
       TASKS has no such item yet, and this repository cannot see the Windows driver.
 

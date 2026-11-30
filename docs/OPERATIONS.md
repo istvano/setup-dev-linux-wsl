@@ -137,8 +137,11 @@ would prompt; open a new session.
 **External GPU (eGPU) runbook.** Attach it before WSL starts: WSL reads the devices once
 when its VM boots. Do not unplug it under load: hot-unplug while a container or the Windows
 driver is using the GPU can hang or crash the WSL VM. To detach cleanly, stop GPU
-containers, `wsl --shutdown`, then unplug. A GPU attached while WSL runs is `stale`; the
-recovery line is the fix.
+containers, `wsl --shutdown`, then unplug. A GPU attached while WSL runs is `stale` when
+Windows has picked it up; the recovery line is the fix. Some enclosures are not picked up
+again by Windows after a hot re-attach (seen with the Razer Core X V2, 2026-11-30): Windows
+itself has no NVIDIA device, gpu-check reports `absent`, and `wsl --shutdown` does not help.
+Restart Windows with the eGPU attached.
 
 Acceptance (on the machine):
 
@@ -151,6 +154,8 @@ Acceptance (on the machine):
    acceptance for "a machine without an NVIDIA GPU".
 5. eGPU attached while WSL is running (or a stale VM): `gpu nvidia: stale` with the
    recovery; after `wsl --shutdown`, `present`.
+   If Windows does not pick the eGPU up again (the case above), this reads `absent`;
+   restart Windows with it attached, then `present`.
 
 A built-in NVIDIA GPU, several NVIDIA GPUs, AMD-only machines and `--target linux` with an
 NVIDIA card are covered by fixtures only (`tests/gpu-check.sh`).
