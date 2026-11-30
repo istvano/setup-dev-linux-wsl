@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Parsers for script/update-report. Sourced, never run; they read files and print
+# lines, and touch neither the network nor the machine.
+
+set -Eeuo pipefail
+
+# catalogue_pins FILE: one "registry<TAB>package<TAB>version" line per catalogue
+# entry. The package is the first argument after the launcher (npx or uvx) that is
+# not a flag; any later argument, such as a URL, is ignored. A scoped name keeps its
+# leading "@" because the version is split off at the LAST "@".
+catalogue_pins() {
+  jq -r '
+    .[]
+    | .command as $c
+    | ($c[0]) as $launcher
+    | ([$c[1:][] | select(startswith("-") | not)] | first // "") as $spec
+    | ($spec | capture("^(?<n>.+)@(?<v>[^@]+)$") // {n: $spec, v: ""}) as $p
+    | [(if $launcher == "npx" then "npm" elif $launcher == "uvx" then "pypi" else $launcher end), $p.n, $p.v]
+    | @tsv
+  ' "$1"
+}
+
+# mac_divergence LOCAL_CATALOGUE MAC_SETTINGS_JSON: the servers one side has and the
+# other lacks. Each command is an ordered argument array compared as exact JSON, so
+# a reordered file is not divergence but reordered arguments are.
+mac_divergence() {
+  jq -nr --slurpfile here "$1" --slurpfile mac "$2" '
+    ($here[0] | map(.command)) as $h
+    | ($mac[0].allowedMcpServers | map(.serverCommand)) as $m
+    | (($h - $m)[] | "only here: " + tojson),
+      (($m - $h)[] | "only on the Mac: " + tojson)
+  '
+}
+
+# Module paths that are not github.com/owner/repo, or whose upstream moved.
+workflow_module_repo() {
+  case "$1" in
+    mvdan.cc/sh/*) echo 'mvdan/sh' ;;
+    github.com/zricethezav/gitleaks/*) echo 'gitleaks/gitleaks' ;;
+    github.com/*)
+      local rest="${1#github.com/}"
+      local owner="${rest%%/*}"
+      rest="${rest#*/}"
+      echo "$owner/${rest%%/*}"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# workflow_pins DIR: "kind<TAB>name<TAB>version" for every pinned tool in DIR's
+# workflows, first occurrence only (a repeated action is one pin).
+workflow_pins() {
+  local dir="$1" line module version name
+  local file
+  {
+    for file in "$dir"/*.yml "$dir"/*.yaml; do
+      [[ -f "$file" ]] || continue
+      while IFS= read -r line; do
+        [[ "$line" =~ ^[[:space:]]*# ]] && continue
+        if [[ "$line" =~ go[[:space:]]+install[[:space:]]+([^[:space:]@]+)@(v[0-9][^[:space:]]*) ]]; then
+          module="${BASH_REMATCH[1]}"
+          version="${BASH_REMATCH[2]}"
+          if name="$(workflow_module_repo "$module")"; then
+            printf 'go\t%s\t%s\n' "$name" "$version"
+          else
+            printf 'go\t%s\t%s\n' "$module" "$version"
+          fi
+        elif [[ "$line" =~ (^|[[:space:]])CHEZMOI_VERSION=([0-9][^[:space:]\"\']*) ]]; then
+          printf 'release\ttwpayne/chezmoi\t%s\n' "${BASH_REMATCH[2]}"
+        elif [[ "$line" =~ uses:[[:space:]]+([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([0-9a-f]{40})[[:space:]]+#[[:space:]]*(v[0-9][^[:space:]]*) ]]; then
+          name="${BASH_REMATCH[1]}"
+          printf 'action\t%s\t%s\n' "$name" "${BASH_REMATCH[3]}"
+        fi
+      done <"$file"
+    done
+  } | awk '!seen[$0]++'
+}
+
+# version_newer A B: succeeds when B is a newer version than A. Numeric
+# dot-compare; a leading "v" is ignored.
+version_newer() {
+  local a="${1#v}" b="${2#v}" top
+  [[ "$a" != "$b" ]] || return 1
+  top="$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n 1)"
+  [[ "$top" == "$b" ]]
+}
