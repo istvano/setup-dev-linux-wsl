@@ -61,7 +61,7 @@ fail_step() {
   printf '%s\n' "$2" >&2
   result "$1"
 }
-# shellcheck disable=SC2329 # run by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # invoked indirectly by the EXIT trap
 on_exit() {
   local status=$?
   if ((!result_printed)); then

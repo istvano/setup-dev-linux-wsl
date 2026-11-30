@@ -328,14 +328,14 @@ done
 
 # Failures.
 run_case FAKE_BOOTSTRAP1=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "bootstrap failure: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]]; }; then fail "bootstrap failure: rc=$rc $(last_line)"; fi
 ((($(bootstrap_count)) == 1)) || fail "second apply must not run after a bootstrap failure"
 ! grep -q '^verify' "$LOG" || fail "verify must not run after a bootstrap failure"
 run_case FAKE_BOOTSTRAP2=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (second apply)' ]] || fail "second apply failure: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (second apply)' ]]; }; then fail "second apply failure: rc=$rc $(last_line)"; fi
 ! grep -q '^verify' "$LOG" || fail "verify must not run after a second-apply failure"
 run_case FAKE_VERIFY=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (verify)' ]] || fail "verify failure: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (verify)' ]]; }; then fail "verify failure: rc=$rc $(last_line)"; fi
 
 # Smoke step, happy path: default profiles select kubernetes and runtime-docker.
 run_case --
@@ -358,7 +358,7 @@ grep -qx 'docker rm -f test-install-web' "$LOG" || fail "container not removed"
 # A `$` that would reach sudo -i is refused, not handed to the login shell to expand.
 # shellcheck disable=SC2016 # the literal $ is the point
 run_case 'SUBSTRATE_NETWORK=net$x' --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "\$ through sudo -i: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]]; }; then fail "\$ through sudo -i: rc=$rc $(last_line)"; fi
 grep -q 'refusing to pass a \$ through sudo -i' <<<"$out" || fail "refusal reason missing: $out"
 ! grep -q '^k3d' "$LOG" || fail "nothing may run after the refusal"
 
@@ -388,28 +388,28 @@ for d in "${path_dirs[@]}"; do
   [[ -x "$d/k3d" || -x "$d/kubectl" ]] || clean_path+="${clean_path:+:}$d"
 done
 run_case PATH="$bin:$clean_path" BREW_PREFIX="$tmp/no-such-prefix" --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "missing k3d: rc=$rc $(last_line) $out"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]]; }; then fail "missing k3d: rc=$rc $(last_line) $out"; fi
 grep -q 'smoke: k3d not found on PATH after activating Homebrew' <<<"$out" || fail "missing-k3d reason: $out"
 ! grep -q '^docker run' "$LOG" || fail "nothing may start without k3d"
 
 # Node never Ready: FAIL (smoke), both cleanups logged, and no second result line.
 run_case FAKE_NODE_NOTREADY=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "node never ready: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]]; }; then fail "node never ready: rc=$rc $(last_line)"; fi
 grep -qx 'k3d cluster delete test-install-smoke' "$LOG" || fail "cluster not cleaned after a node failure"
 grep -qx 'docker rm -f test-install-web' "$LOG" || fail "container cleanup not attempted after a node failure"
 [[ "$(grep -c 'setup-dev-test-install:' <<<"$out")" == 1 ]] || fail "exactly one result line: $out"
 ! grep -q '^docker run' "$LOG" || fail "the container must not start after the cluster failed"
 # k3d create fails: still FAIL (smoke), cleaned.
 run_case FAKE_K3D_CREATE_FAIL=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "create failure: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]]; }; then fail "create failure: rc=$rc $(last_line)"; fi
 grep -qx 'k3d cluster delete test-install-smoke' "$LOG" || fail "cluster not cleaned after create failure"
 # curl never succeeds: FAIL (smoke); the container is removed.
 run_case FAKE_CURL_FAIL=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "curl failure: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]]; }; then fail "curl failure: rc=$rc $(last_line)"; fi
 grep -qx 'docker rm -f test-install-web' "$LOG" || fail "container not removed after curl failure"
 # docker run fails.
 run_case FAKE_DOCKER_RUN_FAIL=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "docker run failure: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]]; }; then fail "docker run failure: rc=$rc $(last_line)"; fi
 
 # Kubernetes profile not selected: the k3d half says so, the container half runs.
 run_case -- --profiles core,dev,runtime-docker
@@ -439,7 +439,7 @@ run_case "TEST_INSTALL_LOCKS_HELD_CMD=$holder" TEST_INSTALL_LOCK_INTERVAL=0 --
 [[ "$(cat "$tmp/polls")" == 2 ]] || fail "lock should be polled twice, got $(cat "$tmp/polls")"
 ((($(bootstrap_count)) == 2)) || fail "bootstrap should run after the lock is released"
 run_case TEST_INSTALL_LOCKS_HELD_CMD=true TEST_INSTALL_LOCK_TIMEOUT=1 TEST_INSTALL_LOCK_INTERVAL=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "stuck lock: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]]; }; then fail "stuck lock: rc=$rc $(last_line)"; fi
 grep -q 'apt locks still held after 1s' <<<"$out" || fail "lock reason line missing: $out"
 ((($(bootstrap_count)) == 0)) || fail "bootstrap must not run while locks are held"
 
@@ -465,32 +465,32 @@ grep -qx 'sudo -n systemctl stop apt-daily.timer' "$LOG" || fail "apt jobs must 
 # HOME must be the passwd home that sudo -i will use; anything else, or no passwd entry,
 # fails before bootstrap.
 run_case FAKE_PASSWD_HOME=/elsewhere --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "HOME mismatch: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]]; }; then fail "HOME mismatch: rc=$rc $(last_line)"; fi
 grep -qx "HOME is $HOME, expected /elsewhere" <<<"$out" || fail "HOME reason missing: $out"
 ((($(bootstrap_count)) == 0)) || fail "bootstrap must not run with the wrong HOME"
 run_case FAKE_GETENT_FAIL=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "no passwd entry: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]]; }; then fail "no passwd entry: rc=$rc $(last_line)"; fi
 grep -q 'cannot read the passwd entry' <<<"$out" || fail "passwd reason missing: $out"
 
 # Fail closed: no passwordless sudo, no route listing, no free /16, cloud-init stuck, an
 # unexpected death.
 run_case FAKE_SUDO_FAIL=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "sudo failure: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]]; }; then fail "sudo failure: rc=$rc $(last_line)"; fi
 grep -q 'passwordless sudo is required in the test machine' <<<"$out" || fail "sudo reason missing: $out"
 ((($(bootstrap_count)) == 0)) || fail "bootstrap must not run without sudo"
 run_case TEST_INSTALL_ROUTES_CMD=false --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "routes failure: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]]; }; then fail "routes failure: rc=$rc $(last_line)"; fi
 grep -q 'cannot list IPv4 routes' <<<"$out" || fail "routes reason missing: $out"
 ((($(bootstrap_count)) == 0)) || fail "bootstrap must not run without a route listing"
 run_case "TEST_INSTALL_ROUTES_CMD=printf '172.0.0.0/8 dev eth0\n'" --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "no free /16: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]]; }; then fail "no free /16: rc=$rc $(last_line)"; fi
 grep -q 'no free /16' <<<"$out" || fail "no-free-subnet reason missing: $out"
 run_case FAKE_CLOUDINIT_SLEEP=5 TEST_INSTALL_CLOUDINIT_TIMEOUT=1 --
-((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "cloud-init timeout: rc=$rc $(last_line)"
+if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]]; }; then fail "cloud-init timeout: rc=$rc $(last_line)"; fi
 grep -q 'cloud-init still running after 1s' <<<"$out" || fail "cloud-init reason missing: $out"
 ((($(bootstrap_count)) == 0)) || fail "bootstrap must not run while cloud-init runs"
 run_case FAKE_SUDO_KILL=1 --
-((rc != 0)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (internal)' ]] || fail "unexpected death: rc=$rc $(last_line)"
+if ! { ((rc != 0)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (internal)' ]]; }; then fail "unexpected death: rc=$rc $(last_line)"; fi
 
 # Subnet clash: the override reaches every step and the note is printed.
 run_case "TEST_INSTALL_ROUTES_CMD=printf '172.30.16.0/20 dev eth0\n'" --
