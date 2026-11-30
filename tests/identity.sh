@@ -193,7 +193,9 @@ refute 'key:: literal, not held' '[FAIL]'
 mkdir -p "$TMP/minbin"
 for tool in bash env git ssh-keygen awk sed grep cat dirname mktemp rm head tr find chezmoi sh timeout; do
   tp="$(command -v "$tool" 2>/dev/null || true)"
-  [[ -n "$tp" ]] && ln -sf "$tp" "$TMP/minbin/$tool"
+  if [[ -n "$tp" ]]; then
+    ln -sf "$tp" "$TMP/minbin/$tool"
+  fi
 done
 h="$(locked_home)"
 rc=0

@@ -85,7 +85,9 @@ signing_key_usable() {
     private="${key%.pub}"
     if [[ ! -f "$private" ]]; then
       agent_only=1
-      [[ -f "$private.pub" ]] && fingerprint="$(ssh-keygen -lf "$private.pub" 2>/dev/null | awk '{print $2}')" || true
+      if [[ -f "$private.pub" ]]; then
+        fingerprint="$(ssh-keygen -lf "$private.pub" 2>/dev/null | awk '{print $2}')" || true
+      fi
     else
       err="$(ssh-keygen -y -P '' -f "$private" 2>&1 >/dev/null </dev/null)" && return 0
       [[ "$err" == *'incorrect passphrase'* ]] || return 0
