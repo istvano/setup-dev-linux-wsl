@@ -454,6 +454,12 @@ ssh-agent by default, so without one you are asked for the passphrase on every u
 including every signed commit. Start one in the shell (`eval "$(ssh-agent -s)"`) and
 `AddKeysToAgent yes` adds the key on first use, so you are asked once per agent.
 
+`script/identity` (and so `script/verify`) never asks for the passphrase. When the key has
+one and no ssh-agent holds it, the commit-signing and GitHub steps print `not checked:`
+instead of running and the identity check still passes; run `ssh-add` (it asks once),
+then verify again to exercise them. Under setup-dev-win's `verify.ps1` there is no
+terminal to ask on, so run `ssh-add` in a distro shell first.
+
 Per-host SSH settings go in `~/.ssh/config.d/`, which the managed config includes first.
 Nothing in there is managed or tracked.
 

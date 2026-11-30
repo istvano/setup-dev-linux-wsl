@@ -12,13 +12,8 @@ distro on 2026-11-29: Docker without sudo in a new tab, a two-service `docker co
 a published port reached from Windows at `localhost`, a k3d cluster on `k3d-lan` pulling
 from `shared-registry`, `./script/verify` all green, `single container runtime` failing
 on a running `wslc` container and passing after it was removed, and the buildx builder
-record owned by the operator. Follow-up:
-
-- [ ] `script/verify` prompts for the SSH key's passphrase: the identity check signs a
-      test commit with `~/.ssh/id_ed25519`, so a passphrase-protected key with no agent
-      holding it stops a read-only verify at a prompt (seen during L3 acceptance). Decide
-      between skipping the signing test with a note when the key is encrypted and no
-      agent holds it, and documenting `ssh-add` before verify.
+record owned by the operator. (The follow-up that verify prompted for the SSH key's
+passphrase is closed: `script/identity` reports `not checked:` and never prompts.)
 
 ## Milestone 3
 
@@ -36,6 +31,11 @@ record owned by the operator. Follow-up:
 
 ## Milestone 5
 
+- [x] L5: the Claude Code managed policy in this distro. Accepted on the `dev` distro,
+      2026-11-30: `claude mcp add probe -- npx -y left-pad@1.3.0` is refused with "Cannot
+      add MCP server "probe": not allowed by enterprise policy"; `./script/verify` prints
+      "Windows Claude Code policy: in place; Claude Code in this distro follows it."; and
+      setup-dev-win's `verify.ps1` shows "OK Claude Code managed policy".
 - [ ] L6: `update-report` and `test-install`. Done when a throwaway distro install
       passes.
 - [ ] L6 addition: `update-report` covers the MCP catalogue pins in `mcp/catalogue.json`
