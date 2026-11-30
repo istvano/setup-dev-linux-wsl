@@ -22,7 +22,8 @@
 # Set GITHUB_TOKEN to lift GitHub's unauthenticated limit (60 requests an hour); it is
 # sent to api.github.com only, on curl's stdin (never on a command line).
 # MCP_CATALOGUE overrides the catalogue file; it exists for the tests and is not an
-# operator setting; so does BREW_LOCK for the Homebrew pin file.
+# operator setting; so do BREW_LOCK for the Homebrew pin file, WORKFLOW_DIR for the CI
+# workflows and APT_LISTS_DIR for apt's package lists.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=script/lib/common.sh
@@ -131,6 +132,10 @@ fetch() {
     case "$status" in 6 | 7 | 28) network_down=1 ;; *) ;; esac
     fetch_why="$(head -n 1 "$tmp/curl-err")"
     fetch_why="${fetch_why#curl: }"
+    # curl's "(6) " exit-code prefix would double the parentheses of not_checked.
+    if [[ "$fetch_why" =~ ^\([0-9]+\)[[:space:]]*(.*)$ ]]; then
+      fetch_why="${BASH_REMATCH[1]}"
+    fi
     [[ -n "$fetch_why" ]] || fetch_why='network error'
     return 1
   fi
@@ -235,6 +240,13 @@ report_check "vendor apt repositories and packages ($profiles)" \
 echo
 echo '== Waiting to upgrade =='
 waiting=0
+unchecked=0
+# waiting_not_checked WHAT WHY: not_checked, counted, so the summary never claims
+# "nothing waiting" over a source that did not answer.
+waiting_not_checked() {
+  not_checked "$1" "$2"
+  unchecked=$((unchecked + 1))
+}
 
 if command_exists brew; then
   declare -A declared_formulae=()
@@ -249,13 +261,19 @@ if command_exists brew; then
       waiting=$((waiting + 1))
     done < <(jq -r '.formulae[] | [.name, (.installed_versions | join(", ")), .current_version] | @tsv' <<<"$outdated")
   else
-    not_checked 'Homebrew outdated formulae' "$(head -n 1 "$tmp/brew-err")"
+    waiting_not_checked 'Homebrew outdated formulae' "$(head -n 1 "$tmp/brew-err")"
   fi
 else
-  not_checked 'Homebrew outdated formulae' 'brew is not on PATH'
+  waiting_not_checked 'Homebrew outdated formulae' 'brew is not on PATH'
 fi
 
-if command_exists apt; then
+apt_lists="${APT_LISTS_DIR:-/var/lib/apt/lists}"
+if ! command_exists apt; then
+  waiting_not_checked 'apt upgradable packages' 'apt is not on PATH'
+elif ! compgen -G "$apt_lists/*_Packages*" >/dev/null; then
+  # With no package lists apt knows no candidates, and an empty listing is not "current".
+  waiting_not_checked 'apt upgradable packages' "no package lists in $apt_lists; ./bootstrap apply refreshes them"
+else
   declare -A declared_packages=()
   while IFS= read -r name; do
     [[ -z "$name" ]] || declared_packages["$name"]=1
@@ -270,31 +288,43 @@ if command_exists apt; then
       fi
     done <<<"$upgradable"
   else
-    not_checked 'apt upgradable packages' 'apt list failed'
+    waiting_not_checked 'apt upgradable packages' 'apt list failed'
   fi
-else
-  not_checked 'apt upgradable packages' 'apt is not on PATH'
 fi
 
 if command_exists mise; then
-  # --json prints {} when everything is current; the plain output has wording to match.
-  if mise_out="$(mise outdated --json 2>&1)" && jq -e 'type == "object"' <<<"$mise_out" >/dev/null 2>&1; then
-    while IFS=$'\t' read -r name current latest; do
+  # Plain rows (tool, requested, current, latest, source), not --json: the JSON is keyed
+  # by tool name, so java's three requested versions would collapse into one entry.
+  # From $HOME, so a project's mise.toml is not read; timeout bounds mise's own network.
+  # Stdout only: mise writes "All tools are up to date" to stderr, so empty stdout is
+  # current, and the exit status alone decides failure.
+  mise_status=0
+  mise_out="$(cd "$HOME" && timeout 120 mise outdated --no-header 2>"$tmp/mise-err")" || mise_status=$?
+  if ((mise_status == 0)); then
+    while IFS=$' \t' read -r name _ current latest _; do
       [[ -n "$name" ]] || continue
-      printf '  mise     %s: %s -> %s\n' "$name" "$current" "$latest"
+      printf '  mise     %s: %s -> %s\n' "$name" "${current:-?}" "${latest:-?}"
       waiting=$((waiting + 1))
-    done < <(jq -r 'to_entries[] | [.key, (.value.current // "?"), (.value.latest // "?")] | @tsv' <<<"$mise_out")
+    done <<<"$mise_out"
   else
-    not_checked 'mise runtimes' "$(head -n 1 <<<"$mise_out")"
+    if ((mise_status == 124)); then
+      mise_why='timed out after 120s'
+    else
+      mise_why="$(head -n 1 "$tmp/mise-err")"
+      [[ -n "$mise_why" ]] || mise_why="mise outdated exited $mise_status"
+    fi
+    waiting_not_checked 'mise runtimes' "$mise_why"
   fi
 else
-  not_checked 'mise runtimes' 'mise is not on PATH'
+  waiting_not_checked 'mise runtimes' 'mise is not on PATH'
 fi
 
-if ((waiting == 0)); then
-  success 'Nothing declared is waiting to upgrade.'
-else
+if ((waiting > 0)); then
   log "$waiting item(s) waiting. Upgrade deliberately; this report changed nothing."
+elif ((unchecked > 0)); then
+  log "Nothing waiting among the sources checked; $unchecked not checked (above)."
+else
+  success 'Nothing declared is waiting to upgrade.'
 fi
 log 'note: the apt and Homebrew listings are only as fresh as the last apt update and the last Homebrew auto-update; this report refreshes neither.'
 
@@ -311,7 +341,7 @@ else
     not_checked 'Homebrew pin' 'homebrew/brew.lock has no tag'
   elif github_latest Homebrew/brew; then
     check_latest 'Homebrew (homebrew/brew.lock)' "$lock_tag" "$release_tag" \
-      "homebrew/brew.lock pins tag $lock_tag at commit $lock_commit. Bump the tag AND the commit together, then re-run script/install-homebrew."
+      "homebrew/brew.lock pins tag $lock_tag at commit $lock_commit. Bump tag AND commit together (the commit the tag resolves to: git ls-remote https://github.com/Homebrew/brew refs/tags/<tag>); a fresh clone proves it (CI integration, script/test-install). This machine is already current through Homebrew's own update in ./bootstrap apply."
   else
     not_checked 'Homebrew release' "$fetch_why"
   fi
@@ -320,11 +350,17 @@ fi
 # --- 4. MCP catalogue -----------------------------------------------------------------
 echo
 echo '== MCP catalogue =='
+# A catalogue that does not parse yields no rows; that is "not checked", never silence.
+mcp_rows=0
 while IFS=$'\t' read -r registry package pinned; do
+  mcp_rows=$((mcp_rows + 1))
   case "$registry" in
     npm) url="https://registry.npmjs.org/${package//\//%2F}" filter='.["dist-tags"].latest // empty' ;;
     pypi) url="https://pypi.org/pypi/$package/json" filter='.info.version // empty' ;;
-    *) continue ;; # a resolver this report does not know is not a failure
+    *)
+      not_checked "$package" "no registry for $registry"
+      continue
+      ;;
   esac
   if [[ -z "$pinned" ]]; then
     not_checked "$package" 'no version is pinned'
@@ -334,20 +370,22 @@ while IFS=$'\t' read -r registry package pinned; do
   else
     not_checked "$package" "$fetch_why"
   fi
-done < <(catalogue_pins "$catalogue")
+done < <(catalogue_pins "$catalogue" 2>/dev/null)
+if ((mcp_rows == 0)); then
+  not_checked 'MCP catalogue pins' 'none parsed'
+fi
 
 if fetch "$mac_catalogue_url"; then
-  if jq -e '.allowedMcpServers | type == "array"' "$tmp/body" >/dev/null 2>&1; then
-    divergence="$(mac_divergence "$catalogue" "$tmp/body")"
-    if [[ -z "$divergence" ]]; then
-      success "MCP catalogue matches setup-dev-mac's managed-settings.json."
-    else
-      report_warn "MCP catalogue differs from setup-dev-mac's managed-settings.json:"
-      printf '%s\n' "$divergence" | indent
-      log "Reconcile mcp/catalogue.json with the Mac copy (or the Mac with this one); each repository keeps its own."
-    fi
-  else
+  if ! jq -e '.allowedMcpServers | type == "array"' "$tmp/body" >/dev/null 2>&1; then
     not_checked 'Mac MCP catalogue' 'the file has no allowedMcpServers list'
+  elif ! divergence="$(mac_divergence "$catalogue" "$tmp/body" 2>/dev/null)"; then
+    not_checked 'Mac MCP catalogue' 'the comparison failed; is mcp/catalogue.json valid?'
+  elif [[ -z "$divergence" ]]; then
+    success "MCP catalogue matches setup-dev-mac's managed-settings.json."
+  else
+    report_warn "MCP catalogue differs from setup-dev-mac's managed-settings.json:"
+    printf '%s\n' "$divergence" | indent
+    log "Reconcile mcp/catalogue.json with the Mac copy (or the Mac with this one); each repository keeps its own."
   fi
 else
   not_checked 'Mac MCP catalogue' "$fetch_why"
@@ -356,10 +394,13 @@ fi
 # --- 5. CI toolchain ------------------------------------------------------------------
 echo
 echo '== CI toolchain =='
+workflow_dir="${WORKFLOW_DIR:-$ROOT/.github/workflows}"
+ci_rows=0
 while IFS=$'\t' read -r kind name pinned; do
+  ci_rows=$((ci_rows + 1))
   case "$kind" in
     go) bump="Bump the @version of $name in the go install line under .github/workflows/." ;;
-    release) bump="Bump the pinned release of $name (CHEZMOI_VERSION) under .github/workflows/." ;;
+    release) bump="Bump CHEZMOI_VERSION AND CHEZMOI_SHA256 together under .github/workflows/." ;;
     action) bump="Bump $name's commit SHA and its '# vX' comment together under .github/workflows/." ;;
     *) continue ;;
   esac
@@ -370,4 +411,7 @@ while IFS=$'\t' read -r kind name pinned; do
   else
     not_checked "$name" "$fetch_why"
   fi
-done < <(workflow_pins "$ROOT/.github/workflows")
+done < <(workflow_pins "$workflow_dir")
+if ((ci_rows == 0)); then
+  not_checked 'CI toolchain pins' 'none parsed'
+fi

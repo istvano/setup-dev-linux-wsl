@@ -47,6 +47,13 @@ expect "argument order differs, both directions" "$(printf '%s\n' \
   'only here: ["uvx","mcp-server-git@2026.8.18"]' \
   'only on the Mac: ["uvx","--from","x","mcp-server-git@2026.8.18"]')" \
   "$(mac_divergence "$FX/catalogue.json" "$FX/mac-argdiff.json")"
+# A Mac entry allowed by serverUrl is named by its URL, not as null.
+PT="$(mktemp -d)"
+jq '.allowedMcpServers += [{"serverUrl":"https://mcp.example.test/sse"}]' "$FX/mac-identical.json" >"$PT/mac-url.json"
+expect "serverUrl entry on the Mac" \
+  'only on the Mac: {"serverUrl":"https://mcp.example.test/sse"}' \
+  "$(mac_divergence "$FX/catalogue.json" "$PT/mac-url.json")"
+rm -r -- "$PT"
 
 # workflow_pins.
 expect "workflow_pins" "$(printf '%s\n' \
@@ -56,9 +63,18 @@ expect "workflow_pins" "$(printf '%s\n' \
   $'go\tgitleaks/gitleaks\tv8.30.1' \
   $'release\ttwpayne/chezmoi\t2.72.0' \
   $'action\tactions/setup-go\tv6.0.0')" "$(workflow_pins "$FX/workflows")"
-# The real workflows yield the same toolchain.
+# The real workflows yield the same five tools (versions move with every bump, so only
+# their shape is asserted).
 real_pins="$(workflow_pins "$ROOT/.github/workflows")"
-[[ "$real_pins" == *twpayne/chezmoi* ]] || fail 'real workflows lack the chezmoi pin'
+expect "real workflow pins" "$(printf '%s\n' \
+  $'action\tactions/checkout' \
+  $'go\tmvdan/sh' \
+  $'go\trhysd/actionlint' \
+  $'go\tgitleaks/gitleaks' \
+  $'release\ttwpayne/chezmoi')" "$(cut -f 1,2 <<<"$real_pins")"
+while IFS=$'\t' read -r _ name version; do
+  [[ "$version" =~ ^v?[0-9]+\.[0-9]+ ]] || fail "real workflow pin $name has no version: '$version'"
+done <<<"$real_pins"
 
 # version_newer: 0 when B is newer than A.
 newer() { if version_newer "$1" "$2"; then echo 0; else echo 1; fi; }
@@ -158,9 +174,18 @@ cat "${FAKE_APT_UPGRADABLE:-/dev/null}"
 FAKE
 cat >"$T/bin/mise" <<'FAKE'
 #!/usr/bin/env bash
-[[ "$1 $2" == "outdated --json" ]] || { echo "fake mise: unexpected: $*" >&2; exit 99; }
-[[ -z "${FAKE_MISE_FAIL:-}" ]] || { echo "$FAKE_MISE_FAIL" >&2; exit 3; }
-if [[ -f "${FAKE_MISE_OUTDATED:-/nonexistent}" ]]; then cat "$FAKE_MISE_OUTDATED"; else echo '{}'; fi
+# Real mise: rows on stdout, "All tools are up to date" on stderr when there are none.
+[[ "$1 $2" == "outdated --no-header" ]] || { echo "fake mise: unexpected: $*" >&2; exit 99; }
+pwd >"$FAKE_MISE_PWD"
+if [[ -n "${FAKE_MISE_FAIL+set}" ]]; then
+  [[ -z "$FAKE_MISE_FAIL" ]] || echo "$FAKE_MISE_FAIL" >&2
+  exit 3
+fi
+if [[ -f "${FAKE_MISE_OUTDATED:-/nonexistent}" ]]; then
+  cat "$FAKE_MISE_OUTDATED"
+else
+  echo 'All tools are up to date' >&2
+fi
 FAKE
 cat >"$T/bin/dpkg-query" <<'FAKE'
 #!/usr/bin/env bash
@@ -168,6 +193,9 @@ pkg="${*: -1}"
 if grep -Fxq -- "$pkg" "$FAKE_INSTALLED"; then printf 'install ok installed'; else exit 1; fi
 FAKE
 chmod +x "$T/bin/"*
+# apt's package lists exist unless a test says otherwise.
+mkdir -p "$T/aptlists" "$T/aptlists-empty"
+: >"$T/aptlists/archive.ubuntu.com_ubuntu_dists_resolute_main_binary-amd64_Packages.lz4"
 
 # Every package of apt/base.list counts as installed unless a test says otherwise.
 reset_world() {
@@ -178,6 +206,8 @@ reset_world() {
   unset FAKE_BREW_MISSING FAKE_BREW_OUTDATED FAKE_APT_UPGRADABLE FAKE_MISE_OUTDATED FAKE_MISE_FAIL \
     FAKE_CURL_MODE GITHUB_TOKEN
   export FAKE_PROFILES=core,dev
+  export APT_LISTS_DIR="$T/aptlists"
+  rm -f "$T/mise.pwd"
   grep -oE '^[a-z0-9.+-]+' "$ROOT/apt/base.list" >"$T/installed"
   serve 'https://api.github.com/repos/Homebrew/brew/releases/latest' '{"tag_name":"7.0.16"}'
   local registry package version
@@ -205,8 +235,8 @@ serve() {
 run_report() {
   rc=0
   out="$(
-    env HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" PATH="$T/bin:$PATH" BREW_PREFIX="$T/nobrew" \
-      FAKE_NET="$T/net" FAKE_CURL_LOG="$T/curl.log" FAKE_INSTALLED="$T/installed" \
+    env HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" PATH="${RUN_PATH:-$T/bin:$PATH}" BREW_PREFIX="$T/nobrew" \
+      FAKE_NET="$T/net" FAKE_CURL_LOG="$T/curl.log" FAKE_INSTALLED="$T/installed" FAKE_MISE_PWD="$T/mise.pwd" \
       "$REPORT" --target linux 2>&1
   )" || rc=$?
 }
@@ -232,6 +262,9 @@ refute_match 'mise (install|use)' "$REPORT"
 refute_match 'rm -rf' "$REPORT"
 [[ "$(grep -c 'curl ' "$REPORT")" -ge 1 ]] || fail 'script has no curl'
 assert_match '--max-time 20' "$REPORT"
+# mise from $HOME (no project mise.toml), bounded, plain rows (the JSON collapses java).
+assert_match 'cd "[$]HOME" && timeout 120 mise outdated --no-header' "$REPORT"
+refute_match 'mise outdated --json' "$REPORT"
 
 # Baseline: everything current. Five headers, in order, exit 0.
 reset_world
@@ -243,7 +276,9 @@ expect "headers" "$(printf '%s\n' '== Declared but not installed ==' '== Waiting
 lacks 'not checked:'
 lacks '[WARN]'
 has 'homebrew/brew.lock'
-has 'Nothing declared is waiting to upgrade.'
+has 'Homebrew (homebrew/brew.lock) 7.0.16 is current.'
+has 'rhysd/actionlint v1.7.12 is current.'
+has '[OK] Nothing declared is waiting to upgrade.'
 
 # Warnings share stdout with their details: stderr discarded, nothing is lost.
 reset_world
@@ -253,7 +288,7 @@ stdout_only="$(
     FAKE_NET="$T/net" FAKE_CURL_LOG="$T/curl.log" FAKE_INSTALLED="$T/installed" \
     "$REPORT" --target linux 2>/dev/null
 )"
-[[ "$stdout_only" == *'[WARN]'*'7.1.0'*'script/install-homebrew'* ]] || fail "a warning left stdout: $stdout_only"
+[[ "$stdout_only" == *'[WARN]'*'7.1.0'*'git ls-remote'* ]] || fail "a warning left stdout: $stdout_only"
 
 # Review Focus 5: nothing recorded -> verify's guidance, before any curl.
 reset_world
@@ -288,7 +323,10 @@ curl/resolute-updates 9.9.9 amd64 [upgradable from: 9.9.0]
 docker-ce/resolute 9:30.0.0 amd64 [upgradable from: 9:29.0.0]
 zzundeclared/resolute-updates 9.2 amd64 [upgradable from: 9.1]
 APT
-echo '{"node":{"requested":"24","current":"24.1.0","latest":"24.2.0"},"uv":{"requested":"0.9","current":"0.9.1","latest":"0.9.5"}}' >"$T/mise-outdated"
+cat >"$T/mise-outdated" <<'MISE'
+node    24    24.1.0    24.2.0    ~/.config/mise/config.toml
+uv      0.9   0.9.1     0.9.5     ~/.config/mise/config.toml
+MISE
 export FAKE_BREW_OUTDATED="$T/outdated.json" FAKE_APT_UPGRADABLE="$T/upgradable" FAKE_MISE_OUTDATED="$T/mise-outdated"
 run_report
 expect "waiting exit" 0 "$rc"
@@ -302,6 +340,49 @@ waiting="$(sed -n '/== Waiting to upgrade ==/,/== Pinned tools ==/p' <<<"$out")"
 [[ "$waiting" != *somethingelse* ]] || fail "undeclared formula listed: $waiting"
 [[ "$waiting" != *zzundeclared* ]] || fail "undeclared apt package listed: $waiting"
 
+# mise: one row per requested version. java's three lines stay three (the JSON form
+# keyed them by tool name and kept one).
+reset_world
+cat >"$T/mise-outdated" <<'MISE'
+java    temurin-25  temurin-25.0.4+101.0.LTS   temurin-25.0.5.1+2.0.LTS  ~/.config/mise/config.toml
+java    temurin-21  temurin-21.0.12+101.0.LTS  temurin-21.0.13.1+2.0.LTS ~/.config/mise/config.toml
+java    temurin-17  temurin-17.0.20+101        temurin-17.0.21.1+2       ~/.config/mise/config.toml
+MISE
+export FAKE_MISE_OUTDATED="$T/mise-outdated"
+run_report
+waiting="$(sed -n '/== Waiting to upgrade ==/,/== Pinned tools ==/p' <<<"$out")"
+[[ "$waiting" == *'java: temurin-25.0.4+101.0.LTS -> temurin-25.0.5.1+2.0.LTS'* ]] || fail "waiting lacks java 25: $waiting"
+[[ "$waiting" == *'java: temurin-21.0.12+101.0.LTS -> temurin-21.0.13.1+2.0.LTS'* ]] || fail "waiting lacks java 21: $waiting"
+[[ "$waiting" == *'java: temurin-17.0.20+101 -> temurin-17.0.21.1+2'* ]] || fail "waiting lacks java 17: $waiting"
+[[ "$waiting" == *'3 item(s) waiting'* ]] || fail "waiting count is not 3: $waiting"
+expect "mise runs from HOME" "$(cd "$T/home" && pwd -P)" "$(cd "$(cat "$T/mise.pwd")" && pwd -P)"
+
+# A source that did not answer is never summarised as "nothing waiting".
+reset_world
+mkdir -p "$T/bin-nobrew"
+for f in "$T/bin/"*; do
+  [[ "${f##*/}" == brew ]] || ln -sf "$f" "$T/bin-nobrew/"
+done
+# jq, and a Bash 4+ (macOS's /bin/bash is 3.2), may live beside brew.
+ln -sf "$(command -v jq)" "$T/bin-nobrew/jq"
+ln -sf "$(command -v bash)" "$T/bin-nobrew/bash"
+nobrew_path="$T/bin-nobrew"
+IFS=: read -r -a path_dirs <<<"$PATH"
+for d in "${path_dirs[@]}"; do
+  [[ -x "$d/brew" ]] || nobrew_path+=":$d"
+done
+RUN_PATH="$nobrew_path" run_report
+expect "brew absent exit" 0 "$rc"
+has 'not checked: Homebrew outdated formulae (brew is not on PATH)'
+lacks 'Nothing declared is waiting to upgrade.'
+has 'Nothing waiting among the sources checked; 1 not checked (above).'
+# Empty apt lists: apt knows no candidates, which is not "current".
+reset_world
+APT_LISTS_DIR="$T/aptlists-empty" run_report
+has 'not checked: apt upgradable packages (no package lists in'
+lacks 'Nothing declared is waiting to upgrade.'
+has 'Nothing waiting among the sources checked; 1 not checked (above).'
+
 # Pinned tools: Homebrew newer than the lock.
 reset_world
 serve 'https://api.github.com/repos/Homebrew/brew/releases/latest' '{"tag_name":"7.1.0"}'
@@ -312,7 +393,11 @@ has 'homebrew/brew.lock'
 has '7.0.16'
 has '7ef183d10e7d6e5620d7124b744b1dfbf69fc108'
 has '7.1.0'
-has 'script/install-homebrew'
+has 'Bump tag AND commit together'
+has 'git ls-remote https://github.com/Homebrew/brew refs/tags/<tag>'
+has 'script/test-install'
+has "already current through Homebrew's own update"
+lacks 'install-homebrew'
 # A prerelease "latest" is ignored, not reported as an update.
 serve 'https://api.github.com/repos/Homebrew/brew/releases/latest' '{"tag_name":"7.1.0-rc1"}'
 run_report
@@ -329,13 +414,23 @@ reset_world
 jq '. + [{"name":"x","command":["cargo","x@1.0.0"]}]' "$ROOT/mcp/catalogue.json" >"$T/cat-extra.json"
 MCP_CATALOGUE="$T/cat-extra.json" run_report
 expect "unknown registry exit" 0 "$rc"
-lacks 'not checked: x'
+has 'not checked: x (no registry for cargo)'
 reset_world
 jq '.allowedMcpServers += [{"serverCommand":["npx","-y","extra-mcp@1.0.0"]}]' "$T/mac.json" >"$T/mac2.json"
 serve 'https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/managed-settings.json' "$(cat "$T/mac2.json")"
 run_report
 has '[WARN]'
 has 'only on the Mac: ["npx","-y","extra-mcp@1.0.0"]'
+
+# A catalogue that does not parse: not checked, and the script carries on.
+reset_world
+printf 'not json\n' >"$T/cat-broken.json"
+MCP_CATALOGUE="$T/cat-broken.json" run_report
+expect "broken catalogue exit" 0 "$rc"
+has 'not checked: MCP catalogue pins (none parsed)'
+has 'not checked: Mac MCP catalogue (the comparison failed'
+has '== CI toolchain =='
+has 'rhysd/actionlint v1.7.12 is current.'
 
 # CI toolchain: a stale go install pin, and a stale action.
 reset_world
@@ -346,6 +441,17 @@ has 'rhysd/actionlint'
 has 'v1.8.0'
 has 'actions/checkout'
 has 'v8.0.0'
+# The chezmoi pin is a version and a checksum; both move together.
+reset_world
+serve 'https://api.github.com/repos/twpayne/chezmoi/releases/latest' '{"tag_name":"9.0.0"}'
+run_report
+has 'Bump CHEZMOI_VERSION AND CHEZMOI_SHA256 together'
+# No workflow pins parsed: not checked, never an empty section.
+reset_world
+mkdir -p "$T/no-workflows"
+WORKFLOW_DIR="$T/no-workflows" run_report
+expect "no workflows exit" 0 "$rc"
+has 'not checked: CI toolchain pins (none parsed)'
 
 # A 200 that is not JSON is not checked, on the registry path and the GitHub path.
 reset_world
@@ -367,7 +473,8 @@ reset_world
 export FAKE_CURL_MODE=fail
 run_report
 expect "offline exit" 0 "$rc"
-has 'not checked: Homebrew release'
+has 'not checked: Homebrew release (Could not resolve host)'
+lacks '((6)'
 has 'not checked: @upstash/context7-mcp'
 has 'not checked: Mac MCP catalogue'
 has 'not checked: rhysd/actionlint (network unreachable)'
@@ -383,8 +490,8 @@ run_report
 expect "rate limit exit" 0 "$rc"
 has 'not checked: Homebrew release (GitHub API rate limit; set GITHUB_TOKEN)'
 has 'not checked: rhysd/actionlint (GitHub API rate limit; set GITHUB_TOKEN)'
-lacks 'Homebrew 7.0.16 is current'
-lacks 'rhysd/actionlint v1.7.12 is current'
+lacks 'Homebrew (homebrew/brew.lock) 7.0.16 is current.'
+lacks 'rhysd/actionlint v1.7.12 is current.'
 
 # GITHUB_TOKEN: reaches curl on stdin, never on argv; absent when unset.
 reset_world
@@ -404,14 +511,20 @@ assert_match '--max-time 20' "$T/curl.log"
 assert_match '--connect-timeout 5' "$T/curl.log"
 [[ "$(grep -vc -e '--max-time 20 --connect-timeout 5' "$T/curl.log")" == 0 ]] || fail 'a curl call lacks --max-time 20 --connect-timeout 5'
 
-# mise: empty output is current; a failing mise is not checked.
+# mise: empty stdout is current (its "All tools are up to date" is on stderr); a failing
+# mise is not checked, with its first stderr line or its exit status.
 reset_world
 run_report
 lacks 'mise runtimes'
-has 'Nothing declared is waiting to upgrade.'
+lacks 'All tools are up to date'
+has '[OK] Nothing declared is waiting to upgrade.'
 reset_world
 FAKE_MISE_FAIL='mise: network down' run_report
 expect "mise fail exit" 0 "$rc"
 has 'not checked: mise runtimes (mise: network down)'
+lacks 'Nothing declared is waiting to upgrade.'
+reset_world
+FAKE_MISE_FAIL='' run_report
+has 'not checked: mise runtimes (mise outdated exited 3)'
 
 echo 'update-report script tests passed.'
