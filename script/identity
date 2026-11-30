@@ -68,6 +68,47 @@ expand_home() {
   esac
 }
 
+# signing_key_usable KEY: silent. Returns 0 when using KEY will not need a passphrase, 1
+# when it is locked and no ssh-agent holds it, 2 when it exists only in an agent (a key::
+# literal, or a .pub with no private file beside it) and none holds it. KEY is the expanded
+# user.signingkey or a public key path; the private key is the same path without .pub.
+# Nothing here can prompt: `ssh-keygen -y -P ''` supplies an empty passphrase instead of
+# asking, and `ssh-add -l` only lists. "Locked" means ONLY that ssh-keygen said "incorrect
+# passphrase"; a corrupt or unreadable key is "usable" so signing runs and reports the
+# real error. No agent, no ssh-add, or ssh-add -l failing all mean "not held".
+signing_key_usable() {
+  local key="$1" private fingerprint="" err agent_only=0 held
+  if [[ "$key" == key::* ]]; then
+    agent_only=1
+    fingerprint="$(ssh-keygen -lf - <<<"${key#key::}" 2>/dev/null | awk '{print $2}')" || true
+  else
+    private="${key%.pub}"
+    if [[ ! -f "$private" ]]; then
+      agent_only=1
+      if [[ -f "$private.pub" ]]; then
+        fingerprint="$(ssh-keygen -lf "$private.pub" 2>/dev/null | awk '{print $2}')" || true
+      fi
+    else
+      err="$(ssh-keygen -y -P '' -f "$private" 2>&1 >/dev/null </dev/null)" && return 0
+      [[ "$err" == *'incorrect passphrase'* ]] || return 0
+      # Prefer the .pub; else the public half embedded in the private file (no prompt).
+      if [[ -f "$private.pub" ]]; then
+        fingerprint="$(ssh-keygen -lf "$private.pub" 2>/dev/null | awk '{print $2}')" || true
+      else
+        fingerprint="$(ssh-keygen -lf "$private" 2>/dev/null </dev/null | awk '{print $2}')" || true
+      fi
+    fi
+  fi
+  if [[ -n "$fingerprint" ]] && command -v ssh-add >/dev/null 2>&1; then
+    held="$(ssh-add -l 2>/dev/null </dev/null)" || held=""
+    if grep -qF -- "$fingerprint" <<<"$held"; then
+      return 0
+    fi
+  fi
+  ((agent_only)) && return 2
+  return 1
+}
+
 check_ssh_key() {
   echo
   echo '== ssh key =='
@@ -141,6 +182,18 @@ check_ssh_signing() {
     return
   fi
 
+  # A locked key would make ssh-keygen ask for its passphrase, which a captured run
+  # (setup-dev-win's verify) cannot show: it would hang and then fail as a signing defect.
+  local usable=0
+  signing_key_usable "$key" || usable=$?
+  if ((usable == 1)); then
+    echo 'not checked: commit signing (the key has a passphrase and no ssh-agent holds it; run ssh-add, then verify again)'
+    return
+  elif ((usable == 2)); then
+    echo 'not checked: commit signing (the key is only in an ssh-agent and no agent holds it; run ssh-add, then verify again)'
+    return
+  fi
+
   repo="$(mktemp -d)"
   SCRATCH="$repo"
   local g=(git -C "$repo" -c "user.email=$email" -c user.name=identity-check
@@ -167,6 +220,13 @@ check_github() {
   echo
   echo '== github =='
   local out
+  # BatchMode would fail for a locked key and the warning below would blame enrolment.
+  local usable=0
+  signing_key_usable "$SSH_KEY.pub" || usable=$?
+  if ((usable == 1)); then
+    echo 'not checked: GitHub authentication (the key has a passphrase and no ssh-agent holds it)'
+    return
+  fi
   out="$(ssh -T -o BatchMode=yes -o ConnectTimeout=5 git@github.com 2>&1 || true)"
   if grep -q 'successfully authenticated' <<<"$out"; then
     pass 'GitHub accepts this machine'"'"'s key.'
