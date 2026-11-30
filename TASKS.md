@@ -46,10 +46,11 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
       verified opt-out, then set it in the shell and record it in ADR-006, or record that
       none exists.
 
-- [ ] Align host and CI linter versions. shfmt is pinned v3.13.1 in CI but floats with
-      Homebrew on the host; shellcheck is apt 0.9.0 in CI against 0.11.0 on the host
-      (SC2015 passed locally and failed in CI). Options: pin shellcheck in CI from its
-      release with a sha256, as chezmoi is pinned, and/or pin the host's linters via mise.
+- [ ] Align host and CI shellcheck. shfmt is aligned (v3.14.1 in CI and on the host,
+      2026-11-30; `script/update-report` flags the next release). shellcheck is still apt
+      0.9.0 in CI against 0.11.0 on the host (SC2015 passed locally and failed in CI).
+      Options: pin shellcheck in CI from its release with a sha256, as chezmoi is pinned,
+      and/or pin the host's linters via mise.
 
 Security and correctness:
 
@@ -61,8 +62,10 @@ Security and correctness:
 - [ ] Spec 7.3 preflight "ext4 home" is not implemented.
 - [ ] `repos_under_mnt` (depth 4) misses common Windows layouts and walks
       `C:\Windows` over 9P; scope it to user directories.
-- [ ] CI pins chezmoi 2.72.0 while machines run Homebrew's current chezmoi; align or
-      test both.
+- [x] CI pinned chezmoi 2.72.0 while machines run Homebrew's current chezmoi. Aligned at
+      2.74.2 on 2026-11-30. It will drift again as Homebrew moves; `script/update-report`
+      now flags a newer chezmoi release under `== CI toolchain ==` (bump
+      `CHEZMOI_VERSION` and `CHEZMOI_SHA256` together).
 - [ ] M13 remainder: a clone interrupted between `git clone` and the exact-commit
       check is accepted later if its HEAD descends from the pin.
 - [ ] `gpg.program` in the gitconfig still comes from `lookPath "gpg"`, so its

@@ -9,12 +9,14 @@ Runbook for installing, verifying and recovering the environment.
 REQUIRE_LINTERS=1 ./script/test     # fails instead of skipping; what CI runs
 ```
 
-Before pushing, run the CI-pinned linters (shellcheck 0.9.0 and shfmt v3.13.1 differ
-from the host's):
+CI pins shfmt v3.14.1, the version Homebrew installs on the host today, so
+`./script/test` formats as CI does; `./script/update-report` flags a newer shfmt or
+chezmoi release under `== CI toolchain ==`. shellcheck still differs: CI uses Ubuntu
+24.04's apt shellcheck 0.9.0 and the host Homebrew's (0.11.0 today), and the older one
+warns on things the newer accepts (SC2015). Before pushing, run CI's shellcheck:
 
 ```bash
 docker run --rm -v "$PWD":/src -w /src ubuntu:24.04 bash -c 'apt-get update -qq && apt-get install -y -qq shellcheck >/dev/null && shellcheck --version && ./script/shell-files | xargs shellcheck -x'
-GOBIN="$PWD/.tools/bin" go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1 && ./script/shell-files | xargs .tools/bin/shfmt -d -i 2 -ci
 ```
 
 Bash 5 or newer is required. Under an older bash the command stops with
@@ -439,7 +441,7 @@ The policy bounds what may be added; it adds nothing. For a server in the catalo
 its exact command, copied from `mcp/catalogue.json`:
 
 ```bash
-claude mcp add context7 -- npx -y @upstash/context7-mcp@4.0.2
+claude mcp add context7 -- npx -y @upstash/context7-mcp@4.9.1
 ```
 
 For Codex, add the matching `[mcp_servers.<name>]` entry to `~/.codex/config.toml` with the
