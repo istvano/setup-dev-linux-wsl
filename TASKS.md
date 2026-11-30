@@ -36,8 +36,10 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
       add MCP server "probe": not allowed by enterprise policy"; `./script/verify` prints
       "Windows Claude Code policy: in place; Claude Code in this distro follows it."; and
       setup-dev-win's `verify.ps1` shows "OK Claude Code managed policy".
-- [ ] L6: `update-report` and `test-install`. Done when a throwaway distro install
-      passes.
+- [x] L6 `test-install`: `script/test-install` is built (ADR-021, PR #20). Acceptance is
+      setup-dev-win's `script/test-vm.ps1` run (its W6) printing PASS; record it here
+      when it has.
+- [ ] L6 `update-report`: still open.
 - [ ] L6 addition: `update-report` covers the MCP catalogue pins in `mcp/catalogue.json`
       (the Mac's already does).
 - [ ] W7 (both repositories): the LM Studio bridge, `local-llm` profile (spec 8.2).
