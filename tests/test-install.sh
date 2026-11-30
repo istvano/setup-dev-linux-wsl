@@ -87,6 +87,9 @@ cp "$LIB" "$tree/script/lib/test-install.sh"
 cp "$ROOT/script/lib/routes.sh" "$tree/script/lib/routes.sh"
 cp "$ROOT/script/lib/common.sh" "$tree/script/lib/common.sh"
 cp "$ROOT/script/lib/profiles.sh" "$tree/script/lib/profiles.sh"
+cp "$ROOT/script/docker-substrate" "$tree/script/docker-substrate"
+brewbin="$tmp/brew/bin"
+mkdir -p "$brewbin"
 LOG="$tmp/fake.log"
 export FAKE_LOG="$LOG"
 
@@ -120,12 +123,12 @@ printf 'cloud-init %s\n' "$*" >>"$FAKE_LOG"
 [[ -z "${FAKE_CLOUDINIT_SLEEP:-}" ]] || exec sleep "$FAKE_CLOUDINIT_SLEEP"
 FAKE
 # Smoke fakes: each logs its argv; the environment picks success or failure.
-cat >"$bin/k3d" <<'FAKE'
+cat >"$brewbin/k3d" <<'FAKE'
 #!/usr/bin/env bash
 printf 'k3d %s\n' "$*" >>"$FAKE_LOG"
 [[ "$1 $2" != "cluster create" || -z "${FAKE_K3D_CREATE_FAIL:-}" ]]
 FAKE
-cat >"$bin/kubectl" <<'FAKE'
+cat >"$brewbin/kubectl" <<'FAKE'
 #!/usr/bin/env bash
 printf 'kubectl %s\n' "$*" >>"$FAKE_LOG"
 if [[ -n "${FAKE_NODE_NOTREADY:-}" ]]; then
@@ -144,7 +147,12 @@ cat >"$bin/curl" <<'FAKE'
 printf 'curl %s\n' "$*" >>"$FAKE_LOG"
 [[ -z "${FAKE_CURL_FAIL:-}" ]]
 FAKE
-chmod +x "$bin/k3d" "$bin/kubectl" "$bin/docker" "$bin/curl"
+# k3d and kubectl exist only under a fake Homebrew prefix that `brew shellenv` adds to PATH.
+cat >"$brewbin/brew" <<FAKE
+#!/usr/bin/env bash
+printf 'export PATH="%s:\$PATH"\\n' "$brewbin"
+FAKE
+chmod +x "$brewbin/brew" "$brewbin/k3d" "$brewbin/kubectl" "$bin/docker" "$bin/curl"
 chmod +x "$tree/bootstrap" "$tree/script/verify" "$tree/script/test-install" "$bin/sudo" "$bin/cloud-init"
 
 marker="$tmp/marker"
@@ -155,6 +163,7 @@ export TEST_INSTALL_SMOKE_NODE_TIMEOUT=1
 export TEST_INSTALL_SMOKE_HTTP_TIMEOUT=1
 # The smoke step reads substrate.env from here; keep it away from the operator's own.
 export XDG_CONFIG_HOME="$tmp/xdg"
+export BREW_PREFIX="$tmp/brew"
 # The suite never probes the host's dpkg locks: free unless a lock test says otherwise.
 export TEST_INSTALL_LOCKS_HELD_CMD=false
 export TEST_INSTALL_ROUTES_CMD="printf '10.0.0.0/24 dev eth0\n'"
@@ -224,7 +233,7 @@ run_case --
 grep -q '^sudo .*-i bash -c.*smoke' "$LOG" || fail "smoke should run through a login shell: $(grep '^sudo' "$LOG")"
 grep -qx 'k3d cluster create test-install-smoke --network k3d-lan --wait --timeout 300s --registry-use k3d-shared-registry:5000' "$LOG" ||
   fail "k3d create: $(grep '^k3d' "$LOG")"
-grep -q '^kubectl --context k3d-test-install-smoke get nodes' "$LOG" || fail "nodes not polled"
+grep -q '^kubectl --context k3d-test-install-smoke --request-timeout=10s get nodes' "$LOG" || fail "nodes not polled"
 grep -qx 'k3d cluster delete test-install-smoke' "$LOG" || fail "cluster not deleted"
 grep -qx 'docker run -d --name test-install-web -p 127.0.0.1:8080:80 nginx:stable' "$LOG" || fail "docker run: $(grep '^docker' "$LOG")"
 [[ "$(grep -c '^docker run' "$LOG")" == 1 ]] || fail "docker run exactly once"
@@ -251,6 +260,20 @@ grep -qx 'k3d cluster create test-install-smoke --network custom-net --wait --ti
 run_case SUBSTRATE_NETWORK=env-net --
 grep -q -- '--network env-net ' "$LOG" || fail "environment must win over substrate.env: $(grep '^k3d' "$LOG")"
 rm -rf "$tmp/xdg"
+
+# Per-call bounds.
+grep -q '^curl -fsS --max-time 5 ' "$LOG" || fail "curl must carry --max-time"
+# Homebrew is activated in the login shell: without a prefix, k3d is not found and the step fails with the reason.
+# The host's own PATH is filtered of any directory holding k3d or kubectl, so the case holds on a machine that has them.
+clean_path=""
+IFS=: read -r -a path_dirs <<<"$PATH"
+for d in "${path_dirs[@]}"; do
+  [[ -x "$d/k3d" || -x "$d/kubectl" ]] || clean_path+="${clean_path:+:}$d"
+done
+run_case PATH="$bin:$clean_path" BREW_PREFIX="$tmp/no-such-prefix" --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "missing k3d: rc=$rc $(last_line) $out"
+grep -q 'smoke: k3d not found on PATH after activating Homebrew' <<<"$out" || fail "missing-k3d reason: $out"
+! grep -q '^docker run' "$LOG" || fail "nothing may start without k3d"
 
 # Node never Ready: FAIL (smoke), both cleanups logged, and no second result line.
 run_case FAKE_NODE_NOTREADY=1 --

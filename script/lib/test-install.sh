@@ -84,24 +84,6 @@ wait_for_apt_locks() {
   done
 }
 
-# substrate_setting NAME DEFAULT: print a substrate setting the way script/docker-substrate
-# resolves it: the environment first, else the last NAME=value line of substrate.env, else
-# DEFAULT. docker-substrate keeps no shared helper for this, so the names, the file path and
-# the defaults are repeated here; only the lookup is read-only.
-substrate_setting() {
-  local file="${XDG_CONFIG_HOME:-$HOME/.config}/setup-dev-linux-wsl/substrate.env" line value=""
-  if [[ -n "${!1:-}" ]]; then
-    printf '%s\n' "${!1}"
-    return 0
-  fi
-  if [[ -f "$file" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      [[ "$line" =~ ^$1=([A-Za-z0-9._:/-]+)$ ]] && value="${BASH_REMATCH[1]}"
-    done <"$file"
-  fi
-  printf '%s\n' "${value:-$2}"
-}
-
 # smoke_cleanup: remove what the smoke step may have created. Errors are logged, never
 # fatal. Each is attempted until its own explicit removal has succeeded.
 smoke_cleanup() {
@@ -129,8 +111,8 @@ smoke_wait() {
 
 # smoke_nodes_ready CONTEXT: success when the cluster lists nodes and all are Ready.
 smoke_nodes_ready() {
-  local nodes line name state rest
-  nodes="$(kubectl --context "$1" get nodes --no-headers 2>/dev/null)" || return 1
+  local IFS=$' \t\n' nodes line name state rest
+  nodes="$(kubectl --context "$1" --request-timeout=10s get nodes --no-headers 2>/dev/null)" || return 1
   [[ -n "$nodes" ]] || return 1
   while IFS= read -r line; do
     read -r name state rest <<<"$line"
@@ -154,6 +136,18 @@ smoke_run() {
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
 
+  # Homebrew supplies k3d and kubectl; the caller activated it. Name what is missing now
+  # rather than failing later with "command not found" mid-step.
+  local tool
+  local -a tools=(docker)
+  if ((want_k3d)); then tools+=(k3d kubectl); fi
+  for tool in "${tools[@]}"; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'smoke: %s not found on PATH after activating Homebrew (%s)\n' "$tool" "${BREW_PREFIX:-unset}" >&2
+      return 1
+    }
+  done
+
   if ((want_k3d)); then
     [[ -z "$registry" ]] || create+=(--registry-use "$registry")
     printf '==> smoke: k3d cluster on %s\n' "$network"
@@ -173,11 +167,11 @@ smoke_run() {
   fi
 
   printf '==> smoke: container published on 127.0.0.1:8080\n'
-  docker run -d --name test-install-web -p 127.0.0.1:8080:80 nginx:stable >/dev/null || {
+  timeout "${TEST_INSTALL_SMOKE_RUN_TIMEOUT:-300}" docker run -d --name test-install-web -p 127.0.0.1:8080:80 nginx:stable >/dev/null || {
     printf 'smoke: docker run failed\n' >&2
     return 1
   }
-  smoke_wait "$http_timeout" "$interval" curl -fsS -o /dev/null http://127.0.0.1:8080/ || {
+  smoke_wait "$http_timeout" "$interval" curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8080/ || {
     printf 'smoke: http://127.0.0.1:8080/ not answering within %ss\n' "$http_timeout" >&2
     return 1
   }
