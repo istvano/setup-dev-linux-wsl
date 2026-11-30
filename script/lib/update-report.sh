@@ -7,15 +7,19 @@ set -Eeuo pipefail
 # catalogue_pins FILE: one "registry<TAB>package<TAB>version" line per catalogue
 # entry. The package is the first argument after the launcher (npx or uvx) that is
 # not a flag; any later argument, such as a URL, is ignored. A scoped name keeps its
-# leading "@" because the version is split off at the LAST "@".
+# leading "@" because the version is split off at the LAST "@". A {name, url} entry,
+# a remote server with no package, is "url<TAB>name<TAB>" with an empty version.
 catalogue_pins() {
   jq -r '
     .[]
-    | .command as $c
-    | ($c[0]) as $launcher
-    | ([$c[1:][] | select(startswith("-") | not)] | first // "") as $spec
-    | ($spec | capture("^(?<n>.+)@(?<v>[^@]+)$") // {n: $spec, v: ""}) as $p
-    | [(if $launcher == "npx" then "npm" elif $launcher == "uvx" then "pypi" else $launcher end), $p.n, $p.v]
+    | if has("url") then ["url", .name, ""]
+      else
+        .command as $c
+        | ($c[0]) as $launcher
+        | ([$c[1:][] | select(startswith("-") | not)] | first // "") as $spec
+        | ($spec | capture("^(?<n>.+)@(?<v>[^@]+)$") // {n: $spec, v: ""}) as $p
+        | [(if $launcher == "npx" then "npm" elif $launcher == "uvx" then "pypi" else $launcher end), $p.n, $p.v]
+      end
     | @tsv
   ' "$1"
 }
@@ -23,10 +27,11 @@ catalogue_pins() {
 # mac_divergence LOCAL_CATALOGUE MAC_SETTINGS_JSON: the servers one side has and the
 # other lacks. Each command is an ordered argument array compared as exact JSON, so
 # a reordered file is not divergence but reordered arguments are. A Mac entry allowed
-# by serverUrl instead of serverCommand is compared as {"serverUrl": ...}, never null.
+# by serverUrl instead of serverCommand is compared as {"serverUrl": ...}, never null,
+# and so is a {name, url} entry here.
 mac_divergence() {
   jq -nr --slurpfile here "$1" --slurpfile mac "$2" '
-    ($here[0] | map(.command)) as $h
+    ($here[0] | map(.command // {serverUrl: .url})) as $h
     | ($mac[0].allowedMcpServers | map(.serverCommand // {serverUrl})) as $m
     | (($h - $m)[] | "only here: " + tojson),
       (($m - $h)[] | "only on the Mac: " + tojson)

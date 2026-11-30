@@ -9,7 +9,8 @@
 #   Waiting to upgrade           declared formulae, declared apt packages, mise runtimes
 #   Pinned tools                 homebrew/brew.lock against Homebrew's latest release
 #   MCP catalogue                mcp/catalogue.json pins against npm and PyPI (a pin
-#                                npm deprecated or PyPI yanked is stale), and its
+#                                npm deprecated or PyPI yanked is stale; a URL entry
+#                                has no pin and is reported not checked), and its
 #                                divergence from setup-dev-mac's copy
 #   CI toolchain                 versions pinned in .github/workflows against their
 #                                latest GitHub releases
@@ -361,6 +362,12 @@ while IFS=$'\t' read -r registry package pinned; do
   case "$registry" in
     npm) url="https://registry.npmjs.org/${package//\//%2F}" filter='.["dist-tags"].latest // empty' ;;
     pypi) url="https://pypi.org/pypi/$package/json" filter='.info.version // empty' ;;
+    url)
+      # A remote server allowed by its exact URL: no package, so no version to compare,
+      # and the endpoint itself is never contacted.
+      not_checked "$package" 'remote URL, no version pin'
+      continue
+      ;;
     *)
       not_checked "$package" "no registry for $registry"
       continue
