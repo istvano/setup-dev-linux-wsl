@@ -26,7 +26,7 @@ expected='{"name":"context7","command":["npx","-y","@upstash/context7-mcp@4.9.1"
 {"name":"fetch","command":["uvx","mcp-server-fetch@2026.11.27"]}
 {"name":"git","command":["uvx","mcp-server-git@2026.11.27"]}
 {"name":"sequential-thinking","command":["npx","-y","@modelcontextprotocol/server-sequential-thinking@2.2.0"]}
-{"name":"atlassian","command":["npx","-y","mcp-remote@0.17.2","https://mcp.atlassian.com/v1/sse"]}
+{"name":"atlassian","url":"https://mcp.atlassian.com/v2/mcp"}
 {"name":"slack","command":["npx","-y","slack-mcp-server@1.3.0"]}'
 [[ "$(jq -c '.[]' "$CATALOGUE")" == "$expected" ]] ||
   fail "mcp/catalogue.json is not the Mac's six servers in order: $(jq -c '.[]' "$CATALOGUE")"
@@ -141,9 +141,28 @@ bad_catalogue 'an object, not a list' 'must be a list' \
   '{"name": "foo", "command": ["npx", "-y", "foo@1.0.0"]}'
 bad_catalogue 'invalid JSON' 'not valid JSON' \
   '[{"name": "foo",'
+# A URL entry: exactly {name, url}, an exact https:// URL with no wildcard.
+bad_catalogue 'a URL entry that also has a command' 'keys must be exactly' \
+  '[{"name": "atlassian", "url": "https://mcp.atlassian.com/v2/mcp", "command": ["npx", "-y", "foo@1.0.0"]}]'
+bad_catalogue 'an entry with neither command nor url' 'keys must be exactly' \
+  '[{"name": "atlassian"}]'
+bad_catalogue 'an http:// URL' 'must start with https://' \
+  '[{"name": "atlassian", "url": "http://mcp.atlassian.com/v2/mcp"}]'
+bad_catalogue 'a wildcard host' 'wildcard' \
+  '[{"name": "atlassian", "url": "https://*.atlassian.com/*"}]'
+bad_catalogue 'a wildcard path' 'wildcard' \
+  '[{"name": "atlassian", "url": "https://mcp.atlassian.com/*"}]'
+bad_catalogue 'a URL that is a number' 'url must' \
+  '[{"name": "atlassian", "url": 443}]'
+bad_catalogue 'a URL with whitespace' 'url must not contain whitespace' \
+  '[{"name": "atlassian", "url": "https://mcp.atlassian.com/v2/mcp extra"}]'
+bad_catalogue 'a URL with a control character' 'url must not contain whitespace' \
+  '[{"name": "atlassian", "url": "https://mcp.atlassian.com/v2/mcp\u0007"}]'
+bad_catalogue 'a bad name on a URL entry' 'name .*must match' \
+  '[{"name": "Atlassian", "url": "https://mcp.atlassian.com/v2/mcp"}]'
 # The validator still accepts a well-formed catalogue, so the cases above fail for
 # their own reason and not for a broken validator.
-printf '%s\n' '[{"name": "foo", "command": ["npx", "-y", "@scope/foo@1.2.3", "--flag"]}]' >"$tmp/good.json"
+printf '%s\n' '[{"name": "foo", "command": ["npx", "-y", "@scope/foo@1.2.3", "--flag"]}, {"name": "bar", "url": "https://example.invalid/mcp"}]' >"$tmp/good.json"
 fresh
 STATUS=0
 OUT="$(PATH="$bin:$PATH" FAKE_LOG="$LOG" AGENT_POLICY_CATALOGUE="$tmp/good.json" \
@@ -164,11 +183,22 @@ python3 -c 'import tomllib,sys; tomllib.load(open(sys.argv[1],"rb"))' "$CODEX_FI
   fail "requirements.toml does not parse as TOML"
 [[ "$(jq -c 'keys_unsorted' "$CLAUDE_FILE")" == '["allowManagedMcpServersOnly","allowedMcpServers","deniedMcpServers"]' ]] ||
   fail "managed-settings.json must carry exactly the Mac's three keys in order"
-[[ "$(jq -c '.allowedMcpServers | map(.serverCommand)' "$CLAUDE_FILE")" == "$(jq -c 'map(.command)' "$CATALOGUE")" ]] ||
-  fail "allowedMcpServers is not the catalogue's commands in order"
+[[ "$(jq -c '.allowedMcpServers' "$CLAUDE_FILE")" == "$(jq -c 'map(if .url then {serverUrl: .url} else {serverCommand: .command} end)' "$CATALOGUE")" ]] ||
+  fail "allowedMcpServers is not the catalogue's commands and URLs in order"
+# The URL entry, in both renders: serverUrl for Claude Code, identity.url for Codex.
+atlassian_url='https://mcp.atlassian.com/v2/mcp'
+[[ "$(jq -r '.allowedMcpServers[4].serverUrl' "$CLAUDE_FILE")" == "$atlassian_url" ]] ||
+  fail "managed-settings.json entry five is not serverUrl $atlassian_url"
+python3 - "$CODEX_FILE" "$atlassian_url" <<'PY' || fail "requirements.toml: mcp_servers.atlassian is not identity.url $atlassian_url"
+import sys, tomllib
+with open(sys.argv[1], "rb") as handle:
+    toml = tomllib.load(handle)
+sys.exit(0 if toml["mcp_servers"]["atlassian"] == {"identity": {"url": sys.argv[2]}} else 1)
+PY
 refute_match 'wslInheritsWindowsSettings|serverName' "$CLAUDE_FILE"
-# Codex: every server's identity is the exact executable plus an exact matcher for each
-# argument, in order. A string identity.command would ignore the arguments (any version).
+# Codex: every command server's identity is the exact executable plus an exact matcher
+# for each argument, in order. A string identity.command would ignore the arguments (any
+# version). A URL server's identity is its exact URL.
 python3 - "$CODEX_FILE" "$CATALOGUE" <<'PY' || fail "requirements.toml does not match the catalogue exactly"
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as handle:
@@ -176,7 +206,7 @@ with open(sys.argv[1], "rb") as handle:
 with open(sys.argv[2]) as handle:
     catalogue = json.load(handle)
 expected = {
-    entry["name"]: {"identity": {"command": {
+    entry["name"]: {"identity": {"url": entry["url"]}} if "url" in entry else {"identity": {"command": {
         "executable": entry["command"][0],
         "args": [{"match": "exact", "value": arg} for arg in entry["command"][1:]],
     }}}
