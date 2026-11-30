@@ -883,7 +883,7 @@ Design: `docs/superpowers/specs/2026-11-30-atlassian-direct-design.md`. Supersed
 ADR-019 point 1 only where it says every entry is an exact command, and point 8 only where
 it says the catalogue has no `serverUrl` entry. ADR-019 is otherwise unchanged.
 
-1. **Two entry kinds.** `atlassian` was `npx -y mcp-remote@0.17.2 https://mcp.atlassian.com/v1/mcp`,
+1. **Two entry kinds.** `atlassian` was `npx -y mcp-remote@0.17.2 https://mcp.atlassian.com/v1/sse`,
    a local stdio proxy for a remote server. It is now `{ "name": "atlassian", "url":
    "https://mcp.atlassian.com/v2/mcp" }`, and both agents connect to it directly. A
    catalogue entry is exactly `{name, command}` or `{name, url}`. A URL must be https, hold
