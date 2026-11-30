@@ -381,11 +381,22 @@ rm -rf "$tmp/xdg"
 # Per-call bounds.
 grep -q '^curl -fsS --max-time 5 ' "$LOG" || fail "curl must carry --max-time"
 # Homebrew is activated in the login shell: without a prefix, k3d is not found and the step fails with the reason.
-# The host's own PATH is filtered of any directory holding k3d or kubectl, so the case holds on a machine that has them.
+# The host's own PATH is shadowed without k3d and kubectl, so the case holds on a machine that has them.
 clean_path=""
 IFS=: read -r -a path_dirs <<<"$PATH"
+shadow_n=0
 for d in "${path_dirs[@]}"; do
-  [[ -x "$d/k3d" || -x "$d/kubectl" ]] || clean_path+="${clean_path:+:}$d"
+  if [[ -x "$d/k3d" || -x "$d/kubectl" ]]; then
+    # The directory also holds ordinary tools (/usr/bin holds bash on a CI runner): shadow it without k3d and kubectl.
+    shadow_n=$((shadow_n + 1))
+    shadow="$tmp/shadow$shadow_n"
+    mkdir -p "$shadow"
+    for f in "$d"/*; do
+      [[ "${f##*/}" == k3d || "${f##*/}" == kubectl ]] || ln -s "$f" "$shadow/${f##*/}"
+    done
+    d="$shadow"
+  fi
+  clean_path+="${clean_path:+:}$d"
 done
 run_case PATH="$bin:$clean_path" BREW_PREFIX="$tmp/no-such-prefix" --
 if ! { ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]]; }; then fail "missing k3d: rc=$rc $(last_line) $out"; fi
