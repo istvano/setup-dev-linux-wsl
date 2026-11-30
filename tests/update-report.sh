@@ -23,11 +23,11 @@ expect() {
 
 # catalogue_pins: scoped package and trailing URL argument (Review Focus 3).
 expect "catalogue_pins" "$(printf '%s\n' \
-  $'npm\t@upstash/context7-mcp\t4.0.2' \
-  $'pypi\tmcp-server-fetch\t2026.8.18' \
-  $'pypi\tmcp-server-git\t2026.8.18' \
-  $'npm\t@modelcontextprotocol/server-sequential-thinking\t2026.7.4' \
-  $'npm\tmcp-remote\t0.1.38' \
+  $'npm\t@upstash/context7-mcp\t4.9.1' \
+  $'pypi\tmcp-server-fetch\t2026.11.27' \
+  $'pypi\tmcp-server-git\t2026.11.27' \
+  $'npm\t@modelcontextprotocol/server-sequential-thinking\t2.2.0' \
+  $'npm\tmcp-remote\t0.17.2' \
   $'npm\tslack-mcp-server\t1.3.0')" "$(catalogue_pins "$FX/catalogue.json")"
 
 # The real catalogue parses to one pin per server.
@@ -44,8 +44,8 @@ expect "missing on the Mac" \
   'only here: ["npx","-y","slack-mcp-server@1.3.0"]' \
   "$(mac_divergence "$FX/catalogue.json" "$FX/mac-missing.json")"
 expect "argument order differs, both directions" "$(printf '%s\n' \
-  'only here: ["uvx","mcp-server-git@2026.8.18"]' \
-  'only on the Mac: ["uvx","--from","x","mcp-server-git@2026.8.18"]')" \
+  'only here: ["uvx","mcp-server-git@2026.11.27"]' \
+  'only on the Mac: ["uvx","--from","x","mcp-server-git@2026.11.27"]')" \
   "$(mac_divergence "$FX/catalogue.json" "$FX/mac-argdiff.json")"
 # A Mac entry allowed by serverUrl is named by its URL, not as null.
 PT="$(mktemp -d)"
@@ -58,10 +58,10 @@ rm -r -- "$PT"
 # workflow_pins.
 expect "workflow_pins" "$(printf '%s\n' \
   $'action\tactions/checkout\tv7.0.1' \
-  $'go\tmvdan/sh\tv3.13.1' \
+  $'go\tmvdan/sh\tv3.14.1' \
   $'go\trhysd/actionlint\tv1.7.12' \
   $'go\tgitleaks/gitleaks\tv8.30.1' \
-  $'release\ttwpayne/chezmoi\t2.72.0' \
+  $'release\ttwpayne/chezmoi\t2.74.2' \
   $'action\tactions/setup-go\tv6.0.0')" "$(workflow_pins "$FX/workflows")"
 # The real workflows yield the same five tools (versions move with every bump, so only
 # their shape is asserted).
@@ -90,6 +90,23 @@ expect "1.2.3 -> 1.2.3-rc1" 1 "$(newer 1.2.3 1.2.3-rc1)"
 expect "1.2.3-rc1 -> 1.2.3" 0 "$(newer 1.2.3-rc1 1.2.3)"
 expect "1.2.3 -> 1.2.4-rc1" 0 "$(newer 1.2.3 1.2.4-rc1)"
 expect "1.2.3-rc1 -> 1.2.3-rc2" 1 "$(newer 1.2.3-rc1 1.2.3-rc2)"
+
+# pin_retired: a pin the registry has withdrawn, whatever its number says.
+expect "npm deprecated pin" \
+  'deprecated on npm: Date-based versions are no longer published. This package has resumed semantic versioning at 1.0.0: install the latest version.' \
+  "$(pin_retired npm 2026.7.4 "$FX/npm-deprecated.json")"
+expect "npm current pin" "" "$(pin_retired npm 2.2.0 "$FX/npm-deprecated.json")"
+expect "npm empty deprecation is not one" "" "$(pin_retired npm 2.1.0 "$FX/npm-deprecated.json")"
+expect "npm unknown pin" "" "$(pin_retired npm 9.9.9 "$FX/npm-deprecated.json")"
+expect "npm metadata without versions" "" "$(pin_retired npm 1.0.0 <(echo '{"dist-tags":{"latest":"1.0.0"}}'))"
+expect "pypi yanked with a reason" 'yanked on PyPI: Fetches any URL without the robots check' \
+  "$(pin_retired pypi 2026.8.18 "$FX/pypi-yanked.json")"
+expect "pypi yanked without a reason" 'yanked on PyPI' "$(pin_retired pypi 2026.1.1 "$FX/pypi-yanked.json")"
+expect "pypi current pin" "" "$(pin_retired pypi 2026.11.27 "$FX/pypi-yanked.json")"
+expect "pypi metadata without releases" "" "$(pin_retired pypi 1.0.0 <(echo '{"info":{"version":"1.0.0"}}'))"
+# The scheme change that motivated it: 2.2.0 compares lower than 2026.7.4, so
+# version_newer alone would call the deprecated pin current.
+expect "2026.7.4 -> 2.2.0 is not newer numerically" 1 "$(newer 2026.7.4 2.2.0)"
 
 echo 'update-report parser tests passed.'
 
@@ -209,7 +226,7 @@ reset_world() {
   export APT_LISTS_DIR="$T/aptlists"
   rm -f "$T/mise.pwd"
   grep -oE '^[a-z0-9.+-]+' "$ROOT/apt/base.list" >"$T/installed"
-  serve 'https://api.github.com/repos/Homebrew/brew/releases/latest' '{"tag_name":"7.0.16"}'
+  serve 'https://api.github.com/repos/Homebrew/brew/releases/latest' '{"tag_name":"7.0.18"}'
   local registry package version
   while IFS=$'\t' read -r registry package version; do
     if [[ "$registry" == npm ]]; then
@@ -276,7 +293,7 @@ expect "headers" "$(printf '%s\n' '== Declared but not installed ==' '== Waiting
 lacks 'not checked:'
 lacks '[WARN]'
 has 'homebrew/brew.lock'
-has 'Homebrew (homebrew/brew.lock) 7.0.16 is current.'
+has 'Homebrew (homebrew/brew.lock) 7.0.18 is current.'
 has 'rhysd/actionlint v1.7.12 is current.'
 has '[OK] Nothing declared is waiting to upgrade.'
 
@@ -326,6 +343,7 @@ APT
 cat >"$T/mise-outdated" <<'MISE'
 node    24    24.1.0    24.2.0    ~/.config/mise/config.toml
 uv      0.9   0.9.1     0.9.5     ~/.config/mise/config.toml
+rust    stable  stable  stable    ~/.config/mise/config.toml
 MISE
 export FAKE_BREW_OUTDATED="$T/outdated.json" FAKE_APT_UPGRADABLE="$T/upgradable" FAKE_MISE_OUTDATED="$T/mise-outdated"
 run_report
@@ -335,7 +353,8 @@ waiting="$(sed -n '/== Waiting to upgrade ==/,/== Pinned tools ==/p' <<<"$out")"
 [[ "$waiting" == *'curl: 9.9.0 -> 9.9.9'* ]] || fail "waiting lacks curl: $waiting"
 [[ "$waiting" == *'docker-ce: 9:29.0.0 -> 9:30.0.0'* ]] || fail "waiting lacks vendor docker-ce: $waiting"
 [[ "$waiting" == *'node: 24.1.0 -> 24.2.0'* && "$waiting" == *'uv: 0.9.1 -> 0.9.5'* ]] || fail "waiting lacks mise rows: $waiting"
-[[ "$waiting" == *'5 item(s) waiting'* ]] || fail "waiting count is not 5 (1 formula, 2 apt, 2 mise): $waiting"
+[[ "$waiting" == *'5 item(s) waiting'* ]] || fail "waiting count is not 5 (1 formula, 2 apt, 2 mise; rust's no-op row is not one): $waiting"
+[[ "$waiting" != *rust* ]] || fail "mise's no-op row (current equals latest) listed: $waiting"
 [[ "$waiting" == *'apt update'* ]] || fail "waiting lacks the apt freshness note: $waiting"
 [[ "$waiting" != *somethingelse* ]] || fail "undeclared formula listed: $waiting"
 [[ "$waiting" != *zzundeclared* ]] || fail "undeclared apt package listed: $waiting"
@@ -356,6 +375,16 @@ waiting="$(sed -n '/== Waiting to upgrade ==/,/== Pinned tools ==/p' <<<"$out")"
 [[ "$waiting" == *'java: temurin-17.0.20+101 -> temurin-17.0.21.1+2'* ]] || fail "waiting lacks java 17: $waiting"
 [[ "$waiting" == *'3 item(s) waiting'* ]] || fail "waiting count is not 3: $waiting"
 expect "mise runs from HOME" "$(cd "$T/home" && pwd -P)" "$(cd "$(cat "$T/mise.pwd")" && pwd -P)"
+
+# Real mise lists `rust stable stable stable` as outdated: current equals latest, so
+# nothing would change. Alone, it leaves the all-clear reachable.
+reset_world
+printf 'rust    stable  stable  stable    ~/.config/mise/config.toml\n' >"$T/mise-outdated"
+export FAKE_MISE_OUTDATED="$T/mise-outdated"
+run_report
+lacks 'rust'
+lacks 'item(s) waiting'
+has '[OK] Nothing declared is waiting to upgrade.'
 
 # A source that did not answer is never summarised as "nothing waiting".
 reset_world
@@ -390,8 +419,8 @@ run_report
 expect "stale brew exit" 0 "$rc"
 has '[WARN]'
 has 'homebrew/brew.lock'
-has '7.0.16'
-has '7ef183d10e7d6e5620d7124b744b1dfbf69fc108'
+has '7.0.18'
+has '17fbd1a26be5a232c38ce78383adb3dd67c6eb13'
 has '7.1.0'
 has 'Bump tag AND commit together'
 has 'git ls-remote https://github.com/Homebrew/brew refs/tags/<tag>'
@@ -421,6 +450,32 @@ serve 'https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/managed-
 run_report
 has '[WARN]'
 has 'only on the Mac: ["npx","-y","extra-mcp@1.0.0"]'
+
+# A pin the registry withdrew is stale even when its number compares higher than the
+# latest: sequential-thinking moved from date versions (2026.7.4, all deprecated on npm)
+# back to semver (2.2.0). A yanked PyPI pin is reported the same way.
+reset_world
+jq 'map(if .name == "sequential-thinking" then .command[2] = "@modelcontextprotocol/server-sequential-thinking@2026.7.4"
+        elif .name == "fetch" then .command[1] = "mcp-server-fetch@2026.8.18" else . end)' \
+  "$ROOT/mcp/catalogue.json" >"$T/cat-retired.json"
+serve 'https://registry.npmjs.org/@modelcontextprotocol%2Fserver-sequential-thinking' "$(cat "$FX/npm-deprecated.json")"
+serve 'https://pypi.org/pypi/mcp-server-fetch/json' "$(cat "$FX/pypi-yanked.json")"
+MCP_CATALOGUE="$T/cat-retired.json" run_report
+expect "retired pins exit" 0 "$rc"
+has '[WARN] @modelcontextprotocol/server-sequential-thinking 2026.7.4 is deprecated on npm: Date-based versions are no longer published. This package has resumed semantic versioning at 1.0.0: install the latest version.; latest is 2.2.0.'
+has 'Bump @modelcontextprotocol/server-sequential-thinking in mcp/catalogue.json'
+lacks 'server-sequential-thinking 2026.7.4 is current.'
+has '[WARN] mcp-server-fetch 2026.8.18 is yanked on PyPI: Fetches any URL without the robots check; latest is 2026.11.27.'
+has 'Bump mcp-server-fetch in mcp/catalogue.json'
+lacks 'mcp-server-fetch 2026.8.18 is pinned'
+# The current pins in the same metadata are not withdrawn.
+reset_world
+serve 'https://registry.npmjs.org/@modelcontextprotocol%2Fserver-sequential-thinking' "$(cat "$FX/npm-deprecated.json")"
+serve 'https://pypi.org/pypi/mcp-server-fetch/json' "$(cat "$FX/pypi-yanked.json")"
+run_report
+has '@modelcontextprotocol/server-sequential-thinking 2.2.0 is current.'
+has 'mcp-server-fetch 2026.11.27 is current.'
+lacks '[WARN]'
 
 # A catalogue that does not parse: not checked, and the script carries on.
 reset_world
@@ -490,7 +545,7 @@ run_report
 expect "rate limit exit" 0 "$rc"
 has 'not checked: Homebrew release (GitHub API rate limit; set GITHUB_TOKEN)'
 has 'not checked: rhysd/actionlint (GitHub API rate limit; set GITHUB_TOKEN)'
-lacks 'Homebrew (homebrew/brew.lock) 7.0.16 is current.'
+lacks 'Homebrew (homebrew/brew.lock) 7.0.18 is current.'
 lacks 'rhysd/actionlint v1.7.12 is current.'
 
 # GITHUB_TOKEN: reaches curl on stdin, never on argv; absent when unset.

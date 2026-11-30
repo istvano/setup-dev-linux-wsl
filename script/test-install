@@ -64,7 +64,7 @@ fail_step() {
 # shellcheck disable=SC2317,SC2329 # invoked indirectly by the EXIT trap
 on_exit() {
   local status=$?
-  if ((!result_printed)); then
+  if ((! result_printed)); then
     printf 'setup-dev-test-install: FAIL (internal)\n'
     ((status != 0)) || status=1
     exit "$status"

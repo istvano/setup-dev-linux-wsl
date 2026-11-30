@@ -22,11 +22,11 @@ command -v jq >/dev/null 2>&1 || fail "jq is required by tests/agent-policy.sh"
 python3 -c 'import tomllib' 2>/dev/null || fail "python3 3.11+ (tomllib) is required by tests/agent-policy.sh"
 
 # --- The catalogue: the Mac's six servers, exactly and in order (setup-dev-mac ADR-029).
-expected='{"name":"context7","command":["npx","-y","@upstash/context7-mcp@4.0.2"]}
-{"name":"fetch","command":["uvx","mcp-server-fetch@2026.8.18"]}
-{"name":"git","command":["uvx","mcp-server-git@2026.8.18"]}
-{"name":"sequential-thinking","command":["npx","-y","@modelcontextprotocol/server-sequential-thinking@2026.7.4"]}
-{"name":"atlassian","command":["npx","-y","mcp-remote@0.1.38","https://mcp.atlassian.com/v1/sse"]}
+expected='{"name":"context7","command":["npx","-y","@upstash/context7-mcp@4.9.1"]}
+{"name":"fetch","command":["uvx","mcp-server-fetch@2026.11.27"]}
+{"name":"git","command":["uvx","mcp-server-git@2026.11.27"]}
+{"name":"sequential-thinking","command":["npx","-y","@modelcontextprotocol/server-sequential-thinking@2.2.0"]}
+{"name":"atlassian","command":["npx","-y","mcp-remote@0.17.2","https://mcp.atlassian.com/v1/sse"]}
 {"name":"slack","command":["npx","-y","slack-mcp-server@1.3.0"]}'
 [[ "$(jq -c '.[]' "$CATALOGUE")" == "$expected" ]] ||
   fail "mcp/catalogue.json is not the Mac's six servers in order: $(jq -c '.[]' "$CATALOGUE")"

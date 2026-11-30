@@ -5,33 +5,33 @@
       "serverCommand": [
         "npx",
         "-y",
-        "@upstash/context7-mcp@4.0.2"
+        "@upstash/context7-mcp@4.9.1"
       ]
     },
     {
       "serverCommand": [
         "uvx",
-        "mcp-server-fetch@2026.8.18"
+        "mcp-server-fetch@2026.11.27"
       ]
     },
     {
       "serverCommand": [
         "uvx",
-        "mcp-server-git@2026.8.18"
+        "mcp-server-git@2026.11.27"
       ]
     },
     {
       "serverCommand": [
         "npx",
         "-y",
-        "@modelcontextprotocol/server-sequential-thinking@2026.7.4"
+        "@modelcontextprotocol/server-sequential-thinking@2.2.0"
       ]
     },
     {
       "serverCommand": [
         "npx",
         "-y",
-        "mcp-remote@0.1.38",
+        "mcp-remote@0.17.2",
         "https://mcp.atlassian.com/v1/sse"
       ]
     }

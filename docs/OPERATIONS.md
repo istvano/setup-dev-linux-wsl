@@ -9,12 +9,14 @@ Runbook for installing, verifying and recovering the environment.
 REQUIRE_LINTERS=1 ./script/test     # fails instead of skipping; what CI runs
 ```
 
-Before pushing, run the CI-pinned linters (shellcheck 0.9.0 and shfmt v3.13.1 differ
-from the host's):
+CI pins shfmt v3.14.1, the version Homebrew installs on the host today, so
+`./script/test` formats as CI does; `./script/update-report` flags a newer shfmt or
+chezmoi release under `== CI toolchain ==`. shellcheck still differs: CI uses Ubuntu
+24.04's apt shellcheck 0.9.0 and the host Homebrew's (0.11.0 today), and the older one
+warns on things the newer accepts (SC2015). Before pushing, run CI's shellcheck:
 
 ```bash
 docker run --rm -v "$PWD":/src -w /src ubuntu:24.04 bash -c 'apt-get update -qq && apt-get install -y -qq shellcheck >/dev/null && shellcheck --version && ./script/shell-files | xargs shellcheck -x'
-GOBIN="$PWD/.tools/bin" go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1 && ./script/shell-files | xargs .tools/bin/shfmt -d -i 2 -ci
 ```
 
 Bash 5 or newer is required. Under an older bash the command stops with
@@ -365,7 +367,9 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   `[WARN] ... not satisfied` lists what is missing; run `./bootstrap apply`.
 - `== Waiting to upgrade ==`: declared Homebrew formulae, declared apt packages and mise
   runtimes with a newer version (mise is asked from your home directory, so a project's
-  `mise.toml` is not read, and given 120 seconds). Only declared names are matched: a
+  `mise.toml` is not read, and given 120 seconds; a row whose current version equals its
+  latest, such as `rust stable stable stable`, changes nothing and is not listed). Only
+  declared names are matched: a
   newer dependency of a declared package, such as a metapackage's, is not listed.
   Upgrade deliberately: `./bootstrap apply` brings Homebrew formulae and the apt base list
   current; vendor apt packages need
@@ -380,7 +384,11 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   it (CI integration, `script/test-install`). This machine is already current through
   `brew update`.
 - `== MCP catalogue ==`: each npm and PyPI pin in `mcp/catalogue.json` against its
-  registry, then the divergence from setup-dev-mac's `mcp/managed-settings.json`. Stale
+  registry, then the divergence from setup-dev-mac's `mcp/managed-settings.json`. A pin
+  npm has deprecated or PyPI has yanked is stale whatever its number says
+  (`<package> <pin> is deprecated on npm: <message>; latest is <latest>`, or
+  `is yanked on PyPI`): a package that changes version scheme can pin a number higher
+  than its new latest. Stale
   pin: bump it in `mcp/catalogue.json` and keep the Mac's catalogue in step. Divergence
   prints `only here:` and `only on the Mac:` server commands; reconcile one copy with the
   other (each repository keeps its own).
@@ -439,7 +447,7 @@ The policy bounds what may be added; it adds nothing. For a server in the catalo
 its exact command, copied from `mcp/catalogue.json`:
 
 ```bash
-claude mcp add context7 -- npx -y @upstash/context7-mcp@4.0.2
+claude mcp add context7 -- npx -y @upstash/context7-mcp@4.9.1
 ```
 
 For Codex, add the matching `[mcp_servers.<name>]` entry to `~/.codex/config.toml` with the

@@ -4,10 +4,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
           # `go install` is mentioned in prose here; no pin on this line.
-          go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1
+          go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           go install github.com/zricethezav/gitleaks/v8@v8.30.1
-          CHEZMOI_VERSION=2.72.0
+          CHEZMOI_VERSION=2.74.2
   second:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

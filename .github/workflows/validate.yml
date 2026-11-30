@@ -24,7 +24,7 @@ jobs:
           # `go install`, which also verifies them against the Go checksum
           # database. gitleaks keeps the github.com/zricethezav path because
           # that is the module path its go.mod declares.
-          go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1
+          go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           go install github.com/zricethezav/gitleaks/v8@v8.30.1
           echo "$HOME/go/bin" >>"$GITHUB_PATH"
@@ -32,8 +32,8 @@ jobs:
           # chezmoi cannot be `go install`ed: its go.mod carries a replace
           # directive, which `go install pkg@version` refuses. It comes as the
           # released binary, pinned by version and verified against its SHA-256.
-          CHEZMOI_VERSION=2.72.0
-          CHEZMOI_SHA256=0d6665b96c527d57fdc562bf19e808f80f48c2d977062c03e3e65c6b09eafbce
+          CHEZMOI_VERSION=2.74.2
+          CHEZMOI_SHA256=5f2024119a1860f18f2243b892dd43a79f0fefe2ebef9786ee143f4d5fd69ccb
           curl -fsSL -o /tmp/chezmoi.tar.gz \
             "https://github.com/twpayne/chezmoi/releases/download/v${CHEZMOI_VERSION}/chezmoi_${CHEZMOI_VERSION}_linux_amd64.tar.gz"
           echo "${CHEZMOI_SHA256}  /tmp/chezmoi.tar.gz" | sha256sum -c -
