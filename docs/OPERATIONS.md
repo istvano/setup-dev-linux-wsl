@@ -349,6 +349,43 @@ subnet overlaps the substrate default, `note: substrate subnet overridden to <ci
 only and is not written to `substrate.env`. The smoke step pulls `nginx:stable` and k3s
 images anonymously from Docker Hub (rate limit, ADR-021), and k3d's own images from ghcr.io.
 
+## What is stale (update-report)
+
+```bash
+./script/update-report [--target wsl|linux]
+./script/update-report > report.txt    # warnings stay in the file
+```
+
+Read-only (ADR-022): it never uses sudo and never installs, upgrades, bumps or deletes
+anything. It needs the network and the recorded selection (`./bootstrap apply` writes it;
+without it the script says so). It exits 0 even with stale pins; read the text. Sections:
+
+- `== Declared but not installed ==`: the rendered Brewfile (`brew bundle check
+  --no-upgrade`), `script/apt-base --check`, `script/apt-vendor --check`. A
+  `[WARN] ... not satisfied` lists what is missing; run `./bootstrap apply`.
+- `== Waiting to upgrade ==`: declared Homebrew formulae, declared apt packages and mise
+  runtimes with a newer version. Upgrade deliberately (`brew upgrade <name>`,
+  `sudo apt-get install --only-upgrade <name>`, `mise upgrade`). The apt list is as fresh
+  as your last `apt update`; the report refreshes nothing.
+- `== Pinned tools ==`: `homebrew/brew.lock` against Homebrew's latest release. Stale: bump
+  `tag` AND `commit` together, then run `script/install-homebrew`.
+- `== MCP catalogue ==`: each npm and PyPI pin in `mcp/catalogue.json` against its
+  registry, then the divergence from setup-dev-mac's `mcp/managed-settings.json`. Stale
+  pin: bump it in `mcp/catalogue.json` and keep the Mac's catalogue in step. Divergence
+  prints `only here:` and `only on the Mac:` server commands; reconcile one copy with the
+  other (each repository keeps its own).
+- `== CI toolchain ==`: tool versions installed by `.github/workflows/` and actions pinned
+  by SHA, against their latest GitHub releases. Bump the `@version`, `CHEZMOI_VERSION`, or
+  the action's SHA together with its `# vX` comment.
+
+`not checked: <what> (<why>)` means that source could not be read (and is not a pass):
+`network unreachable` (one connection failure stops the remaining network checks),
+`response was not JSON`, `HTTP <code>`, or `GitHub API rate limit; set GITHUB_TOKEN`. Set
+`GITHUB_TOKEN` to lift GitHub's 60 requests an hour; it is sent to api.github.com only, on
+curl's stdin, never on a command line. A prerelease "latest" is never offered. There is no
+cleanup section: this repository never removes packages. `MCP_CATALOGUE` and `BREW_LOCK`
+exist for the tests only.
+
 ## Agent policy (Claude Code and Codex)
 
 `./bootstrap apply` runs `script/agent-policy` (step "agent policy", after "Homebrew
