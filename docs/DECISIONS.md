@@ -692,3 +692,107 @@ setups; Kubernetes GPU scheduling. The Windows NVIDIA driver is a manual install
 Rejected: a Linux driver or `cuda-drivers` on WSL; `cuda-keyring`; reading the `nvidia-smi.exe`
 permissions message as "no GPU"; comparing driver versions across Windows and Linux; a
 verify that fails when no NVIDIA GPU is present.
+
+## ADR-021: test-install runs in a throwaway machine
+
+Status: accepted, 2026-11-30. Closes the `test-install` half of L6. Design:
+`docs/superpowers/specs/2026-11-30-test-vm-design.md` (shared with setup-dev-win).
+
+**Context.** Nothing proved that a first install works from nothing. `./bootstrap` changes
+the machine it runs on, so the proof needs a machine that can be thrown away, and it must
+need no human between starting it and reading the result.
+
+**Decisions.**
+
+1. **Each repository owns its half.** `script/test-install` here defines what a good
+   install is and runs in any throwaway Linux. The Hyper-V harness that creates the VM and
+   runs `test-install` in it lives in setup-dev-win (setup-dev-win's `script/test-vm.ps1` (W6, setup-dev-win PR #12);
+   setup-dev-win's W6 ADR), not here: Hyper-V needs Windows administration rights and this repository does not
+   manage Windows. L6's acceptance is that harness's run, not a local one.
+2. **The marker rule.** `test-install` refuses (via `die`) unless `/etc/setup-dev-test-machine`
+   exists or `SETUP_DEV_TEST_MACHINE=1`, and refuses as root. The harness writes the marker
+   through cloud-init; another throwaway (a disposable WSL distro, say) sets the variable.
+   `TEST_INSTALL_MARKER` moves the marker path for the repository's tests only.
+3. **Steps.** `./bootstrap apply --target linux --non-interactive --git-name "setup-dev test"
+   --git-email "test-install@example.invalid"` (plus `--profiles CSV` when given); the same
+   command again (idempotence); `./script/verify --target linux` in a new login shell
+   (`sudo -n -u USER -i`, so the docker group bootstrap added is active, as it would be at
+   the next real login); then the smoke step. First it checks that `$HOME` is the passwd
+   home of the user (`getent passwd`), which `sudo -i` will use, else `FAIL (bootstrap)`.
+   Before bootstrap it waits, bounded, for cloud-init (`TEST_INSTALL_CLOUDINIT_TIMEOUT`,
+   default 1800 s). The harness launches it with `systemd-run --no-block`, outside
+   cloud-init's final stage, because run from `runcmd` that wait would wait for the stage
+   running it; if test-install finds itself inside `cloud-final.service` anyway (its own
+   cgroup), it skips the wait with `note: running inside cloud-init's final stage; not
+   waiting for cloud-init`. It then checks that passwordless sudo works, so a failing sudo
+   is never read as "no lock", stops `apt-daily.timer`, `apt-daily-upgrade.timer` and
+   `unattended-upgrades.service` (`sudo -n`; a unit that will not stop is a `note:`, not a
+   failure) so no periodic apt job takes the lock mid-bootstrap, and waits for the dpkg and
+   apt locks (`fuser` under `sudo -n` when present, else a process check, unattended-upgrades
+   matched by command line because its truncated name is also the permanent
+   `unattended-upgrade-shutdown`'s; 600 s). For the lock taken anyway, `script/apt-base` and
+   `script/apt-vendor` pass `-o DPkg::Lock::Timeout=600` to every `apt-get`, which waits
+   instead of failing, on real machines too.
+4. **The result line is the interface.** The last line printed is exactly
+   `setup-dev-test-install: PASS` or `setup-dev-test-install: FAIL (<step>)`, `<step>` one
+   of `bootstrap`, `second apply`, `verify`, `smoke`; exit 0 only for PASS. An EXIT trap
+   prints `FAIL (internal)` if an unexpected error ends the script before any result.
+   A step that cannot run is FAIL or an explicit `not checked:` line, never silence:
+   `not checked: smoke (runtime-docker not selected)`, `not checked: k3d cluster
+   (kubernetes profile not selected)`, and for the test-only hook
+   `not checked: smoke (TEST_INSTALL_SKIP_SMOKE)`.
+5. **The subnet clash.** Hyper-V's Default Switch re-picks its subnet in 172.16.0.0/12 at
+   each host boot, sometimes inside the substrate's default `172.30.0.0/16`, which
+   `docker-substrate` refuses. `test-install` reads `ip -4 route`; if `172.30.0.0/16` is
+   free it is tested unchanged, else it picks the first free /16 of 172.31, 172.29, 172.28
+   ... 172.16 and prints `note: substrate subnet overridden to <cidr> (Default Switch uses
+   <its subnet> this boot)`. No route listing, or no free /16, is `FAIL (bootstrap)`.
+   Route parsing is one library, `script/lib/routes.sh`, used by both this script and
+   `docker-substrate`, so the two cannot drift. The override
+   (`SUBSTRATE_NETWORK_SUBNET`) travels to each step by environment: exported for the two
+   bootstrap runs, and set inline in the `sudo -n -u USER -i bash -c` command for verify,
+   because sudo resets the environment. It is **not persisted**: `docker-substrate`
+   never writes `substrate.env` (it prints the line for the operator to add), so the
+   override lives only in this run. Smoke needs only the network's name, which bootstrap
+   created with the overridden subnet, so it does not need the override itself.
+6. **The smoke step** (operator decision) proves Docker really runs, in a new login shell,
+   entered through `smoke_main` in `script/lib/test-install.sh`. It activates Homebrew
+   there (k3d and kubectl come from Homebrew, as in verify), reuses `docker-substrate`'s
+   `load_settings` for the network and registry names (an operator's `SUBSTRATE_NETWORK`,
+   `SUBSTRATE_REGISTRY` and `SUBSTRATE_REGISTRY_PORT` arrive as `smoke_main`'s literal
+   arguments, since sudo resets the environment), and bounds
+   every call (`curl --max-time`, `kubectl --request-timeout`, `timeout` on `docker run`).
+   With `kubernetes` selected it creates the k3d cluster `test-install-smoke` on the
+   substrate network, waits for every node `Ready`, and deletes it; then it runs
+   `docker run -d --name test-install-web -p 127.0.0.1:8080:80 nginx:stable`, fetches
+   `http://127.0.0.1:8080/` and removes the container. Both are removed on failure and on
+   interruption. **Dependency:** the `nginx:stable` and k3s images come anonymously from
+   Docker Hub, whose limit is about 100 pulls per 6 hours per public IP; a few runs a day
+   stay well inside it, and a rate-limited pull is `FAIL (smoke)`. k3d also pulls its own
+   `k3d-proxy` and `k3d-tools` images from ghcr.io, so a ghcr.io outage is `FAIL (smoke)` too. The tag is the design's;
+   this is a throwaway check, not a pinned workload.
+7. **Operator-facing and test-only knobs.** Operator-facing: `SETUP_DEV_TEST_MACHINE`,
+   `--profiles`, and `TEST_INSTALL_CLOUDINIT_TIMEOUT` (an override the operator may use on a
+   slow first boot; tests use it too). Test-only (they exist so the repository's tests need no VM):
+   `TEST_INSTALL_MARKER`, `TEST_INSTALL_ROUTES_CMD`, `TEST_INSTALL_SKIP_SMOKE`,
+   `TEST_INSTALL_LOCKS_HELD_CMD`, `TEST_INSTALL_LOCK_FILES`, `TEST_INSTALL_LOCK_TIMEOUT`,
+   `TEST_INSTALL_LOCK_INTERVAL`, `TEST_INSTALL_CGROUP_FILE` and the
+   `TEST_INSTALL_SMOKE_*` intervals and timeouts.
+
+**Lesson: nothing with a `$` goes through `sudo -i`.** With `-i`, sudo and sudo-rs (Ubuntu
+26.04's) rebuild the command as `$SHELL -c '...'`, backslash-escaping every character but
+letters, digits, `_`, `-` and `$`. A `$` is therefore expanded by the login shell, in the
+environment sudo reset: the first smoke command passed `"$NETWORK"` that way and would have
+run `k3d cluster create --network ""` on every real run. Values go in as literals
+(`printf %q`); `as_login_user` refuses a command containing `$`; the tests' fake sudo
+escapes as sudo does, and a static test refutes a literal `$` in what reaches it.
+
+**Consequences.** CI covers the scripts' logic with mocks (`tests/test-install.sh`); the
+real run is on the operator's machine, since GitHub's Windows runners offer no Hyper-V. A
+PASS says a fresh Ubuntu `--target linux` install completes, repeats and verifies, and that
+a cluster and a loopback container run; it says nothing about WSL, GPU or a Windows guest.
+
+Rejected: running test-install on the operator's own machine; everything in setup-dev-win
+(the acceptance logic belongs with this repository); driving Hyper-V from here through
+`powershell.exe`; a hand-built clash check duplicated beside `docker-substrate`'s (shared
+instead); `flock` for the apt lock probe (dpkg takes fcntl locks it cannot see).

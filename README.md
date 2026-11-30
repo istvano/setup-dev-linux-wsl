@@ -73,6 +73,8 @@ proxy file) and the oh-my-zsh git shortcuts (`gst`, `gco`, ...). See OPERATIONS.
 
 `./script/gpu-check` reports whether containers can use the GPU now, for any NVIDIA GPU or none (ADR-020); `./script/verify` runs it when a GPU profile is selected.
 
+`./script/test-install` proves a first install in a throwaway machine. setup-dev-win's `script/test-vm.ps1`, built in its W6 (PR #12), runs it in a Hyper-V VM (ADR-021).
+
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)

@@ -317,6 +317,38 @@ repository (origin ending in `/setup-dev-win`), which has to live on Windows (AD
 The two steps in "After the first apply" apply here too: run `wsl -d dev`, then
 `chsh -s /usr/bin/zsh`, and enrol the SSH key.
 
+## Prove a first install in a throwaway machine (test-install)
+
+`script/test-install` bootstraps from nothing, bootstraps again, verifies from a new
+login shell and smoke-tests Docker (ADR-021). It changes the machine it runs on, so it
+refuses unless `/etc/setup-dev-test-machine` exists (setup-dev-win's `script/test-vm.ps1` (W6, setup-dev-win PR #12)
+creates the Hyper-V VM that has it and runs this) or
+`SETUP_DEV_TEST_MACHINE=1` is set. It refuses as root, needs passwordless sudo, and needs
+`$HOME` to be your passwd home (`sudo -i` uses that one). Before bootstrap it stops
+`apt-daily.timer`, `apt-daily-upgrade.timer` and `unattended-upgrades.service` in the test
+machine (a unit that will not stop is a `note:`), then waits for the apt locks.
+`SUBSTRATE_NETWORK`, `SUBSTRATE_REGISTRY` and `SUBSTRATE_REGISTRY_PORT`, if you set them,
+reach the smoke step as arguments.
+
+In another throwaway Linux (never your own machine), as a normal user:
+
+```bash
+SETUP_DEV_TEST_MACHINE=1 ./script/test-install [--profiles core,runtime-docker,kubernetes]
+```
+
+Steps print `==> bootstrap`, `==> second apply (idempotence)`, `==> verify (new login
+shell)` and the smoke headers. Reading the result: the last line is
+`setup-dev-test-install: PASS` (exit 0) or `setup-dev-test-install: FAIL (<step>)` with
+`<step>` one of `bootstrap`, `second apply`, `verify`, `smoke` (exit non-zero: 1 for a step
+failure); the lines above it
+say why. `FAIL (internal)` means an unexpected error (it keeps the original non-zero status); read the output above it. A line
+beginning `not checked:` is a half that could not run (smoke needs `runtime-docker`; the
+k3d cluster needs `kubernetes`); it is not a pass for that half. If the Default Switch
+subnet overlaps the substrate default, `note: substrate subnet overridden to <cidr>
+(Default Switch uses <its subnet> this boot)` appears; that override lasts for the run
+only and is not written to `substrate.env`. The smoke step pulls `nginx:stable` and k3s
+images anonymously from Docker Hub (rate limit, ADR-021), and k3d's own images from ghcr.io.
+
 ## Agent policy (Claude Code and Codex)
 
 `./bootstrap apply` runs `script/agent-policy` (step "agent policy", after "Homebrew

@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# Prove a first install in a throwaway machine: bootstrap, bootstrap again (idempotence),
+# then verify from a new login shell. Runs inside the VM that setup-dev-win creates; it
+# refuses anywhere else, because bootstrap changes the machine.
+#
+# Usage: script/test-install [--profiles CSV]
+#
+# Environment:
+#   SETUP_DEV_TEST_MACHINE=1   accept this machine as a test machine without the marker file
+#   TEST_INSTALL_MARKER        marker path override (tests only; default /etc/setup-dev-test-machine)
+#   TEST_INSTALL_ROUTES_CMD    command printing `ip -4 route` text (tests only)
+#   TEST_INSTALL_SKIP_SMOKE=1  skip the smoke step (tests only)
+#   TEST_INSTALL_CGROUP_FILE   stands in for /proc/self/cgroup (tests only)
+#   SUBSTRATE_NETWORK, SUBSTRATE_REGISTRY, SUBSTRATE_REGISTRY_PORT
+#                              passed to the smoke step as literal arguments
+#
+# The last line printed is `setup-dev-test-install: PASS` or `... FAIL (<step>)`; the exit
+# status is 0 only for PASS.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+# shellcheck source=script/lib/profiles.sh
+source "$ROOT/script/lib/profiles.sh"
+# shellcheck source=script/lib/test-install.sh
+source "$ROOT/script/lib/test-install.sh"
+
+profiles=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profiles)
+      require_value "$1" "${2:-}"
+      profiles="$2"
+      shift 2
+      ;;
+    *) die "Usage: script/test-install [--profiles CSV]" ;;
+  esac
+done
+
+marker="${TEST_INSTALL_MARKER:-/etc/setup-dev-test-machine}"
+if [[ ! -e "$marker" && "${SETUP_DEV_TEST_MACHINE:-}" != 1 ]]; then
+  die "Refusing to run: this is not a test machine ($marker is absent and SETUP_DEV_TEST_MACHINE is not 1). bootstrap changes the machine it runs on."
+fi
+require_not_root
+
+DEFAULT_SUBNET=172.30.0.0/16
+
+# result STEP: print the result line and exit. Every path past the guards ends here; the
+# EXIT trap below covers an unexpected error that never reached it.
+result_printed=0
+result() {
+  result_printed=1
+  if [[ "$1" == PASS ]]; then
+    printf 'setup-dev-test-install: PASS\n'
+    exit 0
+  fi
+  printf 'setup-dev-test-install: FAIL (%s)\n' "$1"
+  exit 1
+}
+fail_step() {
+  printf '%s\n' "$2" >&2
+  result "$1"
+}
+# shellcheck disable=SC2317,SC2329 # invoked indirectly by the EXIT trap
+on_exit() {
+  local status=$?
+  if ((!result_printed)); then
+    printf 'setup-dev-test-install: FAIL (internal)\n'
+    ((status != 0)) || status=1
+    exit "$status"
+  fi
+}
+trap on_exit EXIT
+
+# sudo -i (verify, smoke) starts the login shell in the passwd home, while bootstrap uses
+# $HOME. If they differ, the two would set up and check different homes.
+me="$(id -un)"
+passwd_home="$(getent passwd "$me" | cut -d: -f6)" || passwd_home=""
+[[ -n "$passwd_home" ]] ||
+  fail_step bootstrap "cannot read the passwd entry of $me (getent passwd failed)"
+[[ "$HOME" == "$passwd_home" ]] ||
+  fail_step bootstrap "HOME is $HOME, expected $passwd_home"
+
+# as_login_user CMD: run CMD with bash in a new login shell of this user. sudo -i rebuilds
+# its command as `$SHELL -c '...'` with every character but letters, digits, _ - and $
+# backslash-escaped, so a `$` in CMD would be expanded by the login shell, in the
+# environment sudo reset, and CMD would silently become another command. Refuse one.
+as_login_user() {
+  if [[ "$1" == *'$'* ]]; then
+    printf 'refusing to pass a $ through sudo -i: %s\n' "$1" >&2
+    return 1
+  fi
+  sudo -n -u "$me" -i bash -c "$1"
+}
+
+# The Hyper-V Default Switch re-picks its subnet at each host boot and can land inside the
+# substrate's default; docker-substrate refuses that, rightly. Choose a free /16 instead.
+# Without the route listing nothing can be checked, so that is a failure, not the default.
+routes="$(bash -c "${TEST_INSTALL_ROUTES_CMD:-ip -4 route}" 2>/dev/null)" ||
+  fail_step bootstrap "cannot list IPv4 routes (ip -4 route failed); cannot choose a substrate subnet."
+subnet="$(substrate_subnet_choice "$routes" "$DEFAULT_SUBNET")" ||
+  fail_step bootstrap "no free /16 in 172.16.0.0/12 for the substrate network; routes:
+$routes"
+if [[ "$subnet" != "$DEFAULT_SUBNET" ]]; then
+  printf 'note: substrate subnet overridden to %s (Default Switch uses %s this boot)\n' \
+    "$subnet" "$(routes_overlapping "$routes" "$DEFAULT_SUBNET" | head -n 1)"
+fi
+export SUBSTRATE_NETWORK_SUBNET="$subnet"
+
+bootstrap_args=(apply --target linux --non-interactive
+  --git-name "setup-dev test" --git-email "test-install@example.invalid")
+[[ -z "$profiles" ]] || bootstrap_args+=(--profiles "$profiles")
+
+# cloud-init runs apt and starts services at first boot; bootstrap racing it deadlocks on
+# the apt lock and on service starts. Wait for it where it exists, for a bounded time;
+# except inside cloud-init's own final stage, whose end that wait would be waiting for.
+# The harness starts this script outside that stage (systemd-run); the check is the
+# fallback, and the apt-lock wait below still applies.
+if in_cloud_final_stage; then
+  printf "note: running inside cloud-init's final stage; not waiting for cloud-init\n"
+elif command -v cloud-init >/dev/null 2>&1; then
+  ci_timeout="${TEST_INSTALL_CLOUDINIT_TIMEOUT:-1800}"
+  ci_rc=0
+  timeout "$ci_timeout" cloud-init status --wait >/dev/null || ci_rc=$?
+  if ((ci_rc == 124)); then
+    fail_step bootstrap "cloud-init still running after ${ci_timeout}s"
+  elif ((ci_rc != 0)); then
+    printf 'cloud-init reported a problem; continuing.\n' >&2
+  fi
+fi
+
+# A failing sudo would read as "no lock held", so check it first.
+sudo -n true 2>/dev/null ||
+  fail_step bootstrap "passwordless sudo is required in the test machine"
+stop_periodic_apt
+wait_for_apt_locks || result bootstrap
+
+cd "$ROOT"
+printf '==> bootstrap\n'
+./bootstrap "${bootstrap_args[@]}" || result bootstrap
+printf '==> second apply (idempotence)\n'
+./bootstrap "${bootstrap_args[@]}" || result "second apply"
+
+# verify runs in a new login session. bootstrap added the user to the docker group, and
+# only a session started after that sees it as active. `sudo -u USER -i` starts one the way
+# a fresh login would (initgroups reads /etc/group again, login shell profile runs) and
+# needs the passwordless sudo the test machine has; `bash -lc` would keep this process's
+# stale groups. The subnet is set inside the command because sudo resets the environment.
+printf '==> verify (new login shell)\n'
+verify_cmd="cd $(printf %q "$ROOT") && SUBSTRATE_NETWORK_SUBNET=$(printf %q "$subnet") ./script/verify --target linux"
+as_login_user "$verify_cmd" || result verify
+
+# run_smoke: the Docker smoke step. The commands run in a new login shell like verify, so
+# the docker group applies (smoke needs only the network's name, not its subnet); the
+# logic is smoke_run in script/lib/test-install.sh, entered through smoke_main. The
+# network and registry names come from the same settings docker-substrate reads. A half
+# that its profile did not install is "not checked".
+run_smoke() {
+  local selected=",${profiles:-$DEFAULT_PROFILES}," want_k3d=0 smoke_cmd
+  if [[ "${TEST_INSTALL_SKIP_SMOKE:-}" == 1 ]]; then
+    printf 'not checked: smoke (TEST_INSTALL_SKIP_SMOKE)\n'
+    return 0
+  fi
+  if [[ "$selected" != *,runtime-docker,* ]]; then
+    printf 'not checked: smoke (runtime-docker not selected)\n'
+    return 0
+  fi
+  if [[ "$selected" == *,kubernetes,* ]]; then
+    want_k3d=1
+  else
+    printf 'not checked: k3d cluster (kubernetes profile not selected)\n'
+  fi
+  # Every value is a literal in the command (printf %q), never a `$` for the login shell
+  # to expand (see as_login_user); smoke_main does the rest there.
+  smoke_cmd="export BREW_PREFIX=$(printf %q "$BREW_PREFIX")"
+  smoke_cmd+=" TEST_INSTALL_SMOKE_INTERVAL=$(printf %q "${TEST_INSTALL_SMOKE_INTERVAL:-5}")"
+  smoke_cmd+=" TEST_INSTALL_SMOKE_NODE_TIMEOUT=$(printf %q "${TEST_INSTALL_SMOKE_NODE_TIMEOUT:-300}")"
+  smoke_cmd+=" TEST_INSTALL_SMOKE_HTTP_TIMEOUT=$(printf %q "${TEST_INSTALL_SMOKE_HTTP_TIMEOUT:-60}")"
+  smoke_cmd+=" TEST_INSTALL_SMOKE_RUN_TIMEOUT=$(printf %q "${TEST_INSTALL_SMOKE_RUN_TIMEOUT:-300}")"
+  smoke_cmd+="; source $(printf %q "$ROOT/script/lib/test-install.sh")"
+  smoke_cmd+="; smoke_main $want_k3d $(printf %q "${SUBSTRATE_NETWORK:-}") $(printf %q "${SUBSTRATE_REGISTRY:-}")"
+  smoke_cmd+=" $(printf %q "${SUBSTRATE_REGISTRY_PORT:-}")"
+  as_login_user "$smoke_cmd"
+}
+run_smoke || result smoke
+
+result PASS
