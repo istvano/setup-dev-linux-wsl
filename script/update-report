@@ -17,9 +17,12 @@
 # script/verify reads them. A source that cannot be reached prints
 # `not checked: <what> (<why>)`; a stale pin prints a warning with the bump instruction.
 # The exit status is 0 unless the script itself fails: this is a report, not a gate.
+# Everything, warnings included, goes to stdout, so `script/update-report > file` is whole.
 #
 # Set GITHUB_TOKEN to lift GitHub's unauthenticated limit (60 requests an hour); it is
-# sent to api.github.com only.
+# sent to api.github.com only, on curl's stdin (never on a command line).
+# MCP_CATALOGUE overrides the catalogue file; it exists for the tests and is not an
+# operator setting; so does BREW_LOCK for the Homebrew pin file.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=script/lib/common.sh
@@ -41,14 +44,14 @@ done
 require_not_root
 [[ -n "$target" ]] || target="$(detect_target)"
 [[ "$target" == wsl || "$target" == linux ]] || die "Unknown --target: $target"
-for tool in curl jq; do
-  command_exists "$tool" || die "$tool is required."
-done
-
 # Everything below is read-only; keep Homebrew from refreshing its own index as a side
 # effect of `brew outdated`.
 export HOMEBREW_NO_AUTO_UPDATE=1
 activate_homebrew || true
+# After activate_homebrew: jq comes from Homebrew.
+for tool in curl jq; do
+  command_exists "$tool" || die "$tool is required."
+done
 
 # Nothing can be compared until the recorded selection exists: the same guidance
 # script/verify gives, and before any network call.
@@ -70,6 +73,9 @@ github_api='https://api.github.com'
 
 # --- helpers ------------------------------------------------------------------------
 
+# Warnings share stdout with the details under them (common.sh's warn writes to stderr).
+report_warn() { printf '%s[WARN]%s %s\n' "$C_YELLOW" "$C_RESET" "$*"; }
+
 not_checked() { printf 'not checked: %s (%s)\n' "$1" "$2"; }
 
 indent() { sed 's/^/    /'; }
@@ -81,12 +87,13 @@ report_check() {
   if result="$("$@" 2>&1)"; then
     success "$label"
   else
-    warn "$label: not satisfied"
+    report_warn "$label: not satisfied"
     [[ -z "$result" ]] || printf '%s\n' "$result" | indent
   fi
 }
 
 github_blocked=0
+network_down=0
 fetch_why=""
 rate_limit_why='GitHub API rate limit; set GITHUB_TOKEN'
 [[ -z "${GITHUB_TOKEN:-}" ]] || rate_limit_why='GitHub API rate limit; GITHUB_TOKEN is set but its quota is spent'
@@ -95,10 +102,14 @@ rate_limit_why='GitHub API rate limit; set GITHUB_TOKEN'
 # $fetch_why when the answer is not a usable 200. The rate limit is its own reason: a
 # 403 whose x-ratelimit-remaining is 0 means "unknown", never "no release".
 fetch() {
-  local url="$1" github="${2:-0}" code token use_token=0
-  local args=(curl -sS --max-time 20 -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}')
+  local url="$1" github="${2:-0}" code token use_token=0 status=0
+  local args=(curl -sS --max-time 20 --connect-timeout 5 -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}')
   : >"$tmp/headers"
   : >"$tmp/body"
+  if ((network_down)); then
+    fetch_why='network unreachable'
+    return 1
+  fi
   if ((github)); then
     if ((github_blocked)); then
       fetch_why="$rate_limit_why"
@@ -111,18 +122,26 @@ fetch() {
   if ((use_token)); then
     token="${GITHUB_TOKEN//\\/\\\\}"
     token="${token//\"/\\\"}"
-    code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | "${args[@]}" -K - "$url" 2>"$tmp/curl-err")" || code=""
+    code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | "${args[@]}" -K - "$url" 2>"$tmp/curl-err")" || status=$?
   else
-    code="$("${args[@]}" "$url" 2>"$tmp/curl-err")" || code=""
+    code="$("${args[@]}" "$url" 2>"$tmp/curl-err")" || status=$?
   fi
-  if [[ -z "$code" ]]; then
+  if ((status != 0)); then
+    # 6 no such host, 7 refused, 28 timed out: the network is gone, so stop asking.
+    case "$status" in 6 | 7 | 28) network_down=1 ;; *) ;; esac
     fetch_why="$(head -n 1 "$tmp/curl-err")"
     fetch_why="${fetch_why#curl: }"
     [[ -n "$fetch_why" ]] || fetch_why='network error'
     return 1
   fi
   case "$code" in
-    200) return 0 ;;
+    200)
+      if ! jq -e . "$tmp/body" >/dev/null 2>&1; then
+        fetch_why='response was not JSON'
+        return 1
+      fi
+      return 0
+      ;;
     403 | 429)
       if grep -qiE '^x-ratelimit-remaining:[[:space:]]*0[[:space:]]*$' "$tmp/headers"; then
         github_blocked=1
@@ -140,7 +159,7 @@ fetch() {
 compare_pin() {
   local name="$1" pinned="$2" latest="$3" bump="$4"
   if version_newer "$pinned" "$latest"; then
-    warn "$name $pinned is pinned; $latest is available."
+    report_warn "$name $pinned is pinned; $latest is available."
     log "$bump"
   else
     success "$name $pinned is current."
@@ -258,12 +277,13 @@ else
 fi
 
 if command_exists mise; then
-  if mise_out="$(mise outdated 2>&1)"; then
-    # Nothing printed (exit 0) means everything is current; no wording is matched.
-    if [[ -n "${mise_out//[[:space:]]/}" ]]; then
-      printf '%s\n' "$mise_out" | indent
+  # --json prints {} when everything is current; the plain output has wording to match.
+  if mise_out="$(mise outdated --json 2>&1)" && jq -e 'type == "object"' <<<"$mise_out" >/dev/null 2>&1; then
+    while IFS=$'\t' read -r name current latest; do
+      [[ -n "$name" ]] || continue
+      printf '  mise     %s: %s -> %s\n' "$name" "$current" "$latest"
       waiting=$((waiting + 1))
-    fi
+    done < <(jq -r 'to_entries[] | [.key, (.value.current // "?"), (.value.latest // "?")] | @tsv' <<<"$mise_out")
   else
     not_checked 'mise runtimes' "$(head -n 1 <<<"$mise_out")"
   fi
@@ -281,24 +301,17 @@ log 'note: the apt and Homebrew listings are only as fresh as the last apt updat
 # --- 3. Pinned tools ------------------------------------------------------------------
 echo
 echo '== Pinned tools =='
-brew_lock="$ROOT/homebrew/brew.lock"
+brew_lock="${BREW_LOCK:-$ROOT/homebrew/brew.lock}"
 if [[ ! -f "$brew_lock" ]]; then
   not_checked 'Homebrew release' 'homebrew/brew.lock is missing'
 else
   lock_tag="$(sed -n 's/^tag=//p' "$brew_lock")"
   lock_commit="$(sed -n 's/^commit=//p' "$brew_lock")"
-  if github_latest Homebrew/brew; then
-    latest="$release_tag"
-    if [[ -z "$latest" ]]; then
-      not_checked 'Homebrew release' 'GitHub named no release'
-    elif [[ "$latest" == *-* ]]; then
-      not_checked 'Homebrew release' "latest is a prerelease: $latest"
-    elif version_newer "$lock_tag" "$latest"; then
-      warn "Homebrew $lock_tag (commit $lock_commit) is pinned in homebrew/brew.lock; $latest is available."
-      log 'Bump the tag AND the commit together in homebrew/brew.lock, then re-run script/install-homebrew.'
-    else
-      success "Homebrew $lock_tag is current (homebrew/brew.lock)."
-    fi
+  if [[ -z "$lock_tag" ]]; then
+    not_checked 'Homebrew pin' 'homebrew/brew.lock has no tag'
+  elif github_latest Homebrew/brew; then
+    check_latest 'Homebrew (homebrew/brew.lock)' "$lock_tag" "$release_tag" \
+      "homebrew/brew.lock pins tag $lock_tag at commit $lock_commit. Bump the tag AND the commit together, then re-run script/install-homebrew."
   else
     not_checked 'Homebrew release' "$fetch_why"
   fi
@@ -329,7 +342,7 @@ if fetch "$mac_catalogue_url"; then
     if [[ -z "$divergence" ]]; then
       success "MCP catalogue matches setup-dev-mac's managed-settings.json."
     else
-      warn "MCP catalogue differs from setup-dev-mac's managed-settings.json:"
+      report_warn "MCP catalogue differs from setup-dev-mac's managed-settings.json:"
       printf '%s\n' "$divergence" | indent
       log "Reconcile mcp/catalogue.json with the Mac copy (or the Mac with this one); each repository keeps its own."
     fi

@@ -105,7 +105,7 @@ while [[ $# -gt 0 ]]; do
     -D) hdr="$2"; shift 2 ;;
     -o) out="$2"; shift 2 ;;
     -K) [[ "$2" == - ]] && cat >>"$FAKE_CURL_LOG.stdin"; shift 2 ;;
-    -w|--max-time|-H) shift 2 ;;
+    -w|--max-time|--connect-timeout|-H) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
@@ -158,9 +158,9 @@ cat "${FAKE_APT_UPGRADABLE:-/dev/null}"
 FAKE
 cat >"$T/bin/mise" <<'FAKE'
 #!/usr/bin/env bash
-[[ "$1" == outdated ]] || { echo "fake mise: unexpected: $*" >&2; exit 99; }
+[[ "$1 $2" == "outdated --json" ]] || { echo "fake mise: unexpected: $*" >&2; exit 99; }
 [[ -z "${FAKE_MISE_FAIL:-}" ]] || { echo "$FAKE_MISE_FAIL" >&2; exit 3; }
-cat "${FAKE_MISE_OUTDATED:-/dev/null}"
+if [[ -f "${FAKE_MISE_OUTDATED:-/nonexistent}" ]]; then cat "$FAKE_MISE_OUTDATED"; else echo '{}'; fi
 FAKE
 cat >"$T/bin/dpkg-query" <<'FAKE'
 #!/usr/bin/env bash
@@ -243,6 +243,17 @@ expect "headers" "$(printf '%s\n' '== Declared but not installed ==' '== Waiting
 lacks 'not checked:'
 lacks '[WARN]'
 has 'homebrew/brew.lock'
+has 'Nothing declared is waiting to upgrade.'
+
+# Warnings share stdout with their details: stderr discarded, nothing is lost.
+reset_world
+serve 'https://api.github.com/repos/Homebrew/brew/releases/latest' '{"tag_name":"7.1.0"}'
+stdout_only="$(
+  env HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" PATH="$T/bin:$PATH" BREW_PREFIX="$T/nobrew" \
+    FAKE_NET="$T/net" FAKE_CURL_LOG="$T/curl.log" FAKE_INSTALLED="$T/installed" \
+    "$REPORT" --target linux 2>/dev/null
+)"
+[[ "$stdout_only" == *'[WARN]'*'7.1.0'*'script/install-homebrew'* ]] || fail "a warning left stdout: $stdout_only"
 
 # Review Focus 5: nothing recorded -> verify's guidance, before any curl.
 reset_world
@@ -277,7 +288,7 @@ curl/resolute-updates 9.9.9 amd64 [upgradable from: 9.9.0]
 docker-ce/resolute 9:30.0.0 amd64 [upgradable from: 9:29.0.0]
 zzundeclared/resolute-updates 9.2 amd64 [upgradable from: 9.1]
 APT
-printf 'Tool      Requested  Current  Latest\nnode      24         24.1.0   24.2.0\n' >"$T/mise-outdated"
+echo '{"node":{"requested":"24","current":"24.1.0","latest":"24.2.0"},"uv":{"requested":"0.9","current":"0.9.1","latest":"0.9.5"}}' >"$T/mise-outdated"
 export FAKE_BREW_OUTDATED="$T/outdated.json" FAKE_APT_UPGRADABLE="$T/upgradable" FAKE_MISE_OUTDATED="$T/mise-outdated"
 run_report
 expect "waiting exit" 0 "$rc"
@@ -285,7 +296,8 @@ waiting="$(sed -n '/== Waiting to upgrade ==/,/== Pinned tools ==/p' <<<"$out")"
 [[ "$waiting" == *'mise: 2026.1.0 -> 2026.2.0'* ]] || fail "waiting lacks mise formula: $waiting"
 [[ "$waiting" == *'curl: 9.9.0 -> 9.9.9'* ]] || fail "waiting lacks curl: $waiting"
 [[ "$waiting" == *'docker-ce: 9:29.0.0 -> 9:30.0.0'* ]] || fail "waiting lacks vendor docker-ce: $waiting"
-[[ "$waiting" == *'24.2.0'* ]] || fail "waiting lacks mise outdated row: $waiting"
+[[ "$waiting" == *'node: 24.1.0 -> 24.2.0'* && "$waiting" == *'uv: 0.9.1 -> 0.9.5'* ]] || fail "waiting lacks mise rows: $waiting"
+[[ "$waiting" == *'5 item(s) waiting'* ]] || fail "waiting count is not 5 (1 formula, 2 apt, 2 mise): $waiting"
 [[ "$waiting" == *'apt update'* ]] || fail "waiting lacks the apt freshness note: $waiting"
 [[ "$waiting" != *somethingelse* ]] || fail "undeclared formula listed: $waiting"
 [[ "$waiting" != *zzundeclared* ]] || fail "undeclared apt package listed: $waiting"
@@ -335,6 +347,21 @@ has 'v1.8.0'
 has 'actions/checkout'
 has 'v8.0.0'
 
+# A 200 that is not JSON is not checked, on the registry path and the GitHub path.
+reset_world
+serve 'https://registry.npmjs.org/@upstash%2Fcontext7-mcp' '<html>captive portal</html>'
+serve 'https://api.github.com/repos/Homebrew/brew/releases/latest' 'oops'
+run_report
+has 'not checked: @upstash/context7-mcp (response was not JSON)'
+has 'not checked: Homebrew release (response was not JSON)'
+
+# An empty tag in the lock file.
+reset_world
+printf 'tag=\ncommit=abc\n' >"$T/brew.lock"
+BREW_LOCK="$T/brew.lock" run_report
+expect "empty tag exit" 0 "$rc"
+has 'not checked: Homebrew pin (homebrew/brew.lock has no tag)'
+
 # Review Focus 1: offline. Every network check says so; exit 0.
 reset_world
 export FAKE_CURL_MODE=fail
@@ -343,9 +370,11 @@ expect "offline exit" 0 "$rc"
 has 'not checked: Homebrew release'
 has 'not checked: @upstash/context7-mcp'
 has 'not checked: Mac MCP catalogue'
-has 'not checked: rhysd/actionlint'
+has 'not checked: rhysd/actionlint (network unreachable)'
 lacks 'is current'
 lacks '[WARN]'
+expect "offline: one network attempt" 1 "$(wc -l <"$T/curl.log" | tr -d '[:space:]')"
+expect "offline: every section" 5 "$(grep -c '^== ' <<<"$out")"
 
 # Review Focus 2: GitHub rate limit is not "up to date", not "no release".
 reset_world
@@ -372,7 +401,8 @@ refute_match 'sekrit' <(printf '%s' "$out")
 [[ "$(grep -c 'api.github.com' "$T/curl.log")" == "$(grep -c 'Authorization' "$T/curl.log.stdin")" ]] ||
   fail 'the token is not sent exactly to each api.github.com call'
 assert_match '--max-time 20' "$T/curl.log"
-[[ "$(grep -vc -e '--max-time 20' "$T/curl.log")" == 0 ]] || fail 'a curl call lacks --max-time 20'
+assert_match '--connect-timeout 5' "$T/curl.log"
+[[ "$(grep -vc -e '--max-time 20 --connect-timeout 5' "$T/curl.log")" == 0 ]] || fail 'a curl call lacks --max-time 20 --connect-timeout 5'
 
 # mise: empty output is current; a failing mise is not checked.
 reset_world
