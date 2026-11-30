@@ -20,13 +20,16 @@ FIX="$ROOT/tests/fixtures/gpu"
 
 refute_match 'curl|wget|\| *(ba)?sh|--force' "$SCRIPT" "$ROOT/script/lib/gpu.sh" "$ROOT/script/lib/gpu-nvidia.sh"
 assert_match '^  gpu-check$' "$ROOT/script/test"
-# The machine's real GPU UUID and PnP instance path are hardware identifiers.
-refute_match 'GPU-9704a80d|198A8076' "$FIX"
+# Fixtures carry invented identifiers only: every UUID must start with the invented
+# prefix, so a real hardware identifier cannot be pasted in unnoticed.
+while IFS= read -r uuid; do
+  [[ "$uuid" == GPU-00000000-* ]] || fail "fixture UUID $uuid does not start with GPU-00000000-"
+done < <(grep -rhoE 'GPU-[0-9a-fA-F-]+' "$FIX")
 
 A=GPU-00000000-1111-2222-3333-444444444444
-B=GPU-55555555-6666-7777-8888-999999999999
-L=GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
-O=GPU-12345678-0000-0000-0000-000000000000
+B=GPU-00000000-5555-6666-7777-999999999999
+L=GPU-00000000-aaaa-bbbb-cccc-eeeeeeeeeeee
+O=GPU-00000000-1234-0000-0000-000000000000
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -217,6 +220,12 @@ PNP=intel-nvidia WIN=perm LNX=one run "${WSL[@]}"
 state failed 1
 has 'NVIDIA-SMI has failed because you do not have sufficient permissions. Please try running as an administrator.'
 lacks 'Recovery:'
+
+CASE='wsl: powershell.exe exits 0 with no output'
+: >"$tmp/empty-pnp.txt"
+PNP_FILE="$tmp/empty-pnp.txt" LNX=nvml run "${WSL[@]}"
+state failed 1
+has 'Windows PnP query returned nothing'
 
 CASE='wsl: no NVIDIA in PnP, but the distro lists a GPU'
 PNP=intel WIN=perm LNX=one run "${WSL[@]}"

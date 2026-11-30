@@ -119,7 +119,7 @@ gpu_nvidia_state_wsl() {
     gpu_nvidia_failed 'nvidia-smi.exe is not runnable (WSL interop is off, or the Windows NVIDIA driver is not installed)'
     return 1
   fi
-  win_out="$(timeout "${GPU_CHECK_TIMEOUT:-30}" nvidia-smi.exe -L 2>&1)" || win_status=$?
+  win_out="$(timeout "${GPU_CHECK_TIMEOUT:-30}" nvidia-smi.exe -L 2>&1 </dev/null)" || win_status=$?
   if ((win_status == 124)); then
     gpu_nvidia_failed 'nvidia-smi.exe -L timed out'
     return 1

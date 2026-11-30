@@ -106,6 +106,17 @@ jobs:
       # formula moves to chezmoi/dot_config/mise/config.toml.tmpl and gets an ADR.
       # It runs even when an earlier step failed, because an unknown formula is the
       # likeliest reason for a failed apply and this step names it.
+      # The CUDA pin must parse under real apt on 26.04: apt-cache policy warns about a
+      # malformed preferences file and says nothing else is wrong.
+      - name: CUDA pin parses
+        run: |
+          install -m 0644 apt/preferences/nvidia-cuda.pref /etc/apt/preferences.d/nvidia-cuda.pref
+          out="$(apt-cache policy cuda nvidia-container-toolkit 2>&1)"
+          printf '%s\n' "$out"
+          if grep -Eq '^(W|E):' <<<"$out"; then
+            echo "apt reported a problem with the pin" >&2
+            exit 1
+          fi
       - name: Formula availability
         if: ${{ !cancelled() }}
         run: |
@@ -121,7 +132,7 @@ jobs:
             out="$(mktemp)"
             trap "rm -f \"$out\"" EXIT
             ./script/render-brewfile \
-              --profiles core,dev,security,kubernetes,backup,productivity-extra,security-scan,cloud,cloud-aws,cloud-azure,cloud-gcp,runtime-docker,ai-agents,gpu-nvidia,docs \
+              --profiles core,dev,security,kubernetes,backup,productivity-extra,security-scan,cloud,cloud-aws,cloud-azure,cloud-gcp,runtime-docker,ai-agents,gpu-nvidia,gpu-cuda,docs \
               --shell fish --output "$out"
             mapfile -t formulae < <(sed -nE "s/^brew \"([^\"]+)\".*/\1/p" "$out")
             echo "${#formulae[@]} formulae to check"

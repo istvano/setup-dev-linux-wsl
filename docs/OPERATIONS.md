@@ -101,8 +101,13 @@ Add them to a machine that is already set up:
 
 Neither installs a display driver. On WSL the driver is the Windows NVIDIA driver (manual,
 setup-dev-win spec 7.2); on `--target linux` it is the distro's own. `gpu-cuda` pins every
-driver package from NVIDIA's CUDA repository to -1 (`/etc/apt/preferences.d/nvidia-cuda.pref`),
-so a later `apt install cuda` cannot pull one in.
+driver package from NVIDIA's CUDA repository to -1 (`/etc/apt/preferences.d/nvidia-cuda.pref`:
+`cuda cuda-drivers* nvidia-driver-* nvidia-open* nvidia-headless-* nvidia-utils-*
+nvidia-kernel-* libnvidia-* nvidia-container-toolkit*`), so a later `apt install cuda` cannot
+pull one in and the Container Toolkit family only ever comes from `nvidia.github.io`.
+
+`--add-profiles gpu-nvidia` restarts dockerd when the nvidia runtime is not yet loaded, which
+stops running k3d and project containers; do it when nothing you need is running.
 
 `./script/gpu-check --vendors nvidia [--container]` reports one state per vendor, for any
 number of NVIDIA GPUs (built-in, desktop or external). `./script/verify` runs it without

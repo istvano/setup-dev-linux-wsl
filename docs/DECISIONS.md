@@ -626,12 +626,18 @@ TASKS note.
    provides. `gpu-cuda` installs `/etc/apt/preferences.d/nvidia-cuda.pref`
    (`apt/preferences/nvidia-cuda.pref`, 0644, `Pin-Priority: -1`, origin
    `developer.download.nvidia.com`) for `cuda cuda-drivers* nvidia-driver-* nvidia-open*
-   nvidia-headless-* nvidia-utils-* nvidia-kernel-* libnvidia-*`. This is wider than the
+   nvidia-headless-* nvidia-utils-* nvidia-kernel-* libnvidia-* nvidia-container-toolkit*`. This is wider than the
    design's list (a controller ruling): on WSL `nvidia-headless-*`, `nvidia-utils-*`,
    `nvidia-kernel-*` and `libnvidia-*` from that origin would overlay the Windows-provided
-   libcuda too. The pin is scoped to the CUDA origin, so the Container Toolkit's
-   `libnvidia-container` from `nvidia.github.io` is unaffected, and on `--target linux`
-   the distro's own driver from Ubuntu's archive is untouched.
+   libcuda too. The CUDA repository also publishes the Container Toolkit family
+   (`nvidia-container-toolkit`, `nvidia-container-toolkit-base`, `libnvidia-container1`,
+   `libnvidia-container-tools`), and the toolkit depends on `libnvidia-container-tools` at
+   an exact version, so a CUDA mirror ahead of GitHub would break apt-vendor's install with
+   unmet dependencies. The whole family is therefore kept on the origin `gpu-nvidia`'s row
+   names (`nvidia.github.io`), which its key assert covers; the pin blocks `libnvidia-*` and
+   `nvidia-container-toolkit*` from the CUDA origin only. The pin is scoped to
+   the CUDA origin, so on `--target linux` the distro's own driver from Ubuntu's archive is
+   untouched.
 5. **No `cuda-keyring`.** The CUDA repository's key is committed as `apt/keys/nvidia-cuda.asc`
    with its fingerprint asserted, like every vendor key (ADR-016); a package that installs
    its own key bypasses that assertion, and the .deb also ships a pin of priority 600 that

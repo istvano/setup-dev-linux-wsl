@@ -2,7 +2,8 @@
 # Make Docker's nvidia runtime available (profile gpu-nvidia, which requires runtime-docker).
 #   script/gpu-setup --profiles CSV [--check]
 #       apply: `sudo nvidia-ctk runtime configure --runtime=docker`, then restart dockerd
-#       only when /etc/docker/daemon.json changed, so a second run restarts nothing.
+#       only when /etc/docker/daemon.json changed or the running dockerd does not list
+#       the nvidia runtime, so a second run on a configured machine restarts nothing.
 #       --check: report whether `docker info` lists the nvidia runtime. No sudo, no prompt.
 #
 # This is the configuration NVIDIA's Container Toolkit install guide prescribes for Docker
@@ -88,9 +89,18 @@ after="$(daemon_content)"
 # Restart when the file changed, or when the running dockerd does not list the runtime: a
 # restart that failed or was interrupted after nvidia-ctk wrote the file leaves both equal,
 # and only the second test lets the next apply finish the job.
-if [[ "$before" != "$after" ]] || ! sudo docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia"'; then
+# The running daemon is asked through docker_group_run, never `sudo docker`; the answer is
+# captured before it is matched, so no pipe closes early on the reader.
+runtimes="$(DOCKER_GROUP_NONINTERACTIVE=0 docker_group_run docker info --format '{{json .Runtimes}}' 2>/dev/null)" || runtimes=""
+restart_reason=""
+if [[ "$before" != "$after" ]]; then
+  restart_reason="daemon.json changed"
+elif [[ "$runtimes" != *'"nvidia"'* ]]; then
+  restart_reason="the running Docker does not list the nvidia runtime"
+fi
+if [[ -n "$restart_reason" ]]; then
   sudo systemctl restart docker
-  log "Configured Docker's nvidia runtime and restarted docker."
+  log "Configured Docker's nvidia runtime and restarted docker ($restart_reason)."
 else
   log "Docker's nvidia runtime is already configured."
 fi

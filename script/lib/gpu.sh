@@ -64,13 +64,19 @@ gpu_display_devices_wsl() {
     printf 'powershell.exe is not runnable (WSL interop is off, or the Windows PATH is not kept)\n' >&2
     return 1
   fi
-  out="$(timeout "${GPU_CHECK_TIMEOUT:-30}" powershell.exe -NoProfile -NonInteractive -Command "Get-PnpDevice -PresentOnly -Class Display | ForEach-Object { \"\$(\$_.InstanceId)\`t\$(\$_.FriendlyName)\" }" 2>&1)" || status=$?
+  out="$(timeout "${GPU_CHECK_TIMEOUT:-30}" powershell.exe -NoProfile -NonInteractive -Command "Get-PnpDevice -PresentOnly -Class Display | ForEach-Object { \"\$(\$_.InstanceId)\`t\$(\$_.FriendlyName)\" }" 2>&1 </dev/null)" || status=$?
   if ((status == 124)); then
     printf 'Windows PnP query timed out\n' >&2
     return 1
   fi
   if ((status != 0)); then
     printf 'Windows PnP query failed (status %s): %s\n' "$status" "$out" >&2
+    return 1
+  fi
+  # Exit 0 with nothing at all is a stalled interop channel, not an absent GPU: an empty
+  # answer would otherwise filter to "no display devices" and report a stale GPU absent.
+  if [[ ! "$out" =~ [^[:space:]] ]]; then
+    printf 'Windows PnP query returned nothing\n' >&2
     return 1
   fi
   while IFS= read -r line; do
