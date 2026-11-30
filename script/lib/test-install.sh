@@ -83,3 +83,107 @@ wait_for_apt_locks() {
     sleep "$interval"
   done
 }
+
+# substrate_setting NAME DEFAULT: print a substrate setting the way script/docker-substrate
+# resolves it: the environment first, else the last NAME=value line of substrate.env, else
+# DEFAULT. docker-substrate keeps no shared helper for this, so the names, the file path and
+# the defaults are repeated here; only the lookup is read-only.
+substrate_setting() {
+  local file="${XDG_CONFIG_HOME:-$HOME/.config}/setup-dev-linux-wsl/substrate.env" line value=""
+  if [[ -n "${!1:-}" ]]; then
+    printf '%s\n' "${!1}"
+    return 0
+  fi
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" =~ ^$1=([A-Za-z0-9._:/-]+)$ ]] && value="${BASH_REMATCH[1]}"
+    done <"$file"
+  fi
+  printf '%s\n' "${value:-$2}"
+}
+
+# smoke_cleanup: remove what the smoke step may have created. Errors are logged, never
+# fatal. Each is attempted until its own explicit removal has succeeded.
+smoke_cleanup() {
+  local status=$?
+  if ((smoke_cluster_pending)); then
+    k3d cluster delete test-install-smoke ||
+      printf 'smoke: cleanup could not delete cluster test-install-smoke\n' >&2
+  fi
+  if ((smoke_web_pending)); then
+    docker rm -f test-install-web >/dev/null ||
+      printf 'smoke: cleanup could not remove container test-install-web\n' >&2
+  fi
+  return "$status"
+}
+
+# smoke_wait SECONDS INTERVAL COMMAND...: run COMMAND until it succeeds, at most SECONDS.
+smoke_wait() {
+  local limit="$1" interval="$2" start=$SECONDS
+  shift 2
+  until "$@"; do
+    ((SECONDS - start < limit)) || return 1
+    sleep "$interval"
+  done
+}
+
+# smoke_nodes_ready CONTEXT: success when the cluster lists nodes and all are Ready.
+smoke_nodes_ready() {
+  local nodes line name state rest
+  nodes="$(kubectl --context "$1" get nodes --no-headers 2>/dev/null)" || return 1
+  [[ -n "$nodes" ]] || return 1
+  while IFS= read -r line; do
+    read -r name state rest <<<"$line"
+    [[ "$state" == Ready ]] || return 1
+  done <<<"$nodes"
+}
+
+# smoke_run NETWORK REGISTRY WANT_K3D: the smoke step, meant to run in a fresh login shell
+# (docker group active). A throwaway k3d cluster on the substrate network, then an nginx
+# container published on loopback only. Cleanup runs on failure and on interruption; the
+# traps are this shell's own, so the caller's single result line is unaffected.
+smoke_run() {
+  local network="$1" registry="$2" want_k3d="$3"
+  local interval="${TEST_INSTALL_SMOKE_INTERVAL:-5}"
+  local node_timeout="${TEST_INSTALL_SMOKE_NODE_TIMEOUT:-300}"
+  local http_timeout="${TEST_INSTALL_SMOKE_HTTP_TIMEOUT:-60}"
+  local -a create=(k3d cluster create test-install-smoke --network "$network" --wait --timeout 300s)
+  smoke_cluster_pending=$want_k3d
+  smoke_web_pending=1
+  trap smoke_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+
+  if ((want_k3d)); then
+    [[ -z "$registry" ]] || create+=(--registry-use "$registry")
+    printf '==> smoke: k3d cluster on %s\n' "$network"
+    "${create[@]}" || {
+      printf 'smoke: k3d cluster create failed\n' >&2
+      return 1
+    }
+    smoke_wait "$node_timeout" "$interval" smoke_nodes_ready k3d-test-install-smoke || {
+      printf 'smoke: nodes not Ready within %ss\n' "$node_timeout" >&2
+      return 1
+    }
+    k3d cluster delete test-install-smoke || {
+      printf 'smoke: k3d cluster delete failed\n' >&2
+      return 1
+    }
+    smoke_cluster_pending=0
+  fi
+
+  printf '==> smoke: container published on 127.0.0.1:8080\n'
+  docker run -d --name test-install-web -p 127.0.0.1:8080:80 nginx:stable >/dev/null || {
+    printf 'smoke: docker run failed\n' >&2
+    return 1
+  }
+  smoke_wait "$http_timeout" "$interval" curl -fsS -o /dev/null http://127.0.0.1:8080/ || {
+    printf 'smoke: http://127.0.0.1:8080/ not answering within %ss\n' "$http_timeout" >&2
+    return 1
+  }
+  docker rm -f test-install-web >/dev/null || {
+    printf 'smoke: docker rm failed\n' >&2
+    return 1
+  }
+  smoke_web_pending=0
+}

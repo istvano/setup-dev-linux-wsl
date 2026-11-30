@@ -86,6 +86,7 @@ cp "$SCRIPT" "$tree/script/test-install"
 cp "$LIB" "$tree/script/lib/test-install.sh"
 cp "$ROOT/script/lib/routes.sh" "$tree/script/lib/routes.sh"
 cp "$ROOT/script/lib/common.sh" "$tree/script/lib/common.sh"
+cp "$ROOT/script/lib/profiles.sh" "$tree/script/lib/profiles.sh"
 LOG="$tmp/fake.log"
 export FAKE_LOG="$LOG"
 
@@ -118,12 +119,42 @@ cat >"$bin/cloud-init" <<'FAKE'
 printf 'cloud-init %s\n' "$*" >>"$FAKE_LOG"
 [[ -z "${FAKE_CLOUDINIT_SLEEP:-}" ]] || exec sleep "$FAKE_CLOUDINIT_SLEEP"
 FAKE
+# Smoke fakes: each logs its argv; the environment picks success or failure.
+cat >"$bin/k3d" <<'FAKE'
+#!/usr/bin/env bash
+printf 'k3d %s\n' "$*" >>"$FAKE_LOG"
+[[ "$1 $2" != "cluster create" || -z "${FAKE_K3D_CREATE_FAIL:-}" ]]
+FAKE
+cat >"$bin/kubectl" <<'FAKE'
+#!/usr/bin/env bash
+printf 'kubectl %s\n' "$*" >>"$FAKE_LOG"
+if [[ -n "${FAKE_NODE_NOTREADY:-}" ]]; then
+  printf 'node-a   Ready      control-plane   1m   v1\nnode-b   NotReady   <none>   1m   v1\n'
+else
+  printf 'node-a   Ready   control-plane   1m   v1\n'
+fi
+FAKE
+cat >"$bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >>"$FAKE_LOG"
+[[ "$1" != run || -z "${FAKE_DOCKER_RUN_FAIL:-}" ]]
+FAKE
+cat >"$bin/curl" <<'FAKE'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >>"$FAKE_LOG"
+[[ -z "${FAKE_CURL_FAIL:-}" ]]
+FAKE
+chmod +x "$bin/k3d" "$bin/kubectl" "$bin/docker" "$bin/curl"
 chmod +x "$tree/bootstrap" "$tree/script/verify" "$tree/script/test-install" "$bin/sudo" "$bin/cloud-init"
 
 marker="$tmp/marker"
 touch "$marker"
 export TEST_INSTALL_MARKER="$marker"
-export TEST_INSTALL_SKIP_SMOKE=1
+export TEST_INSTALL_SMOKE_INTERVAL=0
+export TEST_INSTALL_SMOKE_NODE_TIMEOUT=1
+export TEST_INSTALL_SMOKE_HTTP_TIMEOUT=1
+# The smoke step reads substrate.env from here; keep it away from the operator's own.
+export XDG_CONFIG_HOME="$tmp/xdg"
 # The suite never probes the host's dpkg locks: free unless a lock test says otherwise.
 export TEST_INSTALL_LOCKS_HELD_CMD=false
 export TEST_INSTALL_ROUTES_CMD="printf '10.0.0.0/24 dev eth0\n'"
@@ -171,7 +202,7 @@ want='bootstrap apply --target linux --non-interactive --git-name setup-dev test
 [[ "$(grep -c '^verify ' "$LOG")" == 1 ]] || fail "verify should run once"
 grep -q '^sudo .*-i bash -c' "$LOG" || fail "verify should run through a login shell: $(cat "$LOG")"
 grep -q '^verify --target linux subnet=172.30.0.0/16$' "$LOG" || fail "verify args/subnet: $(grep '^verify' "$LOG")"
-grep -q 'not checked: smoke (TEST_INSTALL_SKIP_SMOKE)' <<<"$out" || fail "skip-smoke line missing"
+! grep -q 'not checked: smoke' <<<"$out" || fail "the happy path must run the smoke step: $out"
 grep -q '^cloud-init status --wait$' "$LOG" || fail "cloud-init status --wait not called"
 [[ "$(grep -n '' "$LOG" | grep -E ':(cloud-init|bootstrap) ' | head -1)" == *cloud-init* ]] || fail "cloud-init must precede bootstrap"
 ! grep -q 'overridden' <<<"$out" || fail "no note expected without a clash"
@@ -187,9 +218,71 @@ run_case FAKE_BOOTSTRAP2=1 --
 run_case FAKE_VERIFY=1 --
 ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (verify)' ]] || fail "verify failure: rc=$rc $(last_line)"
 
-# Without the skip hook, the not-yet-implemented smoke slot says so and passes.
-run_case TEST_INSTALL_SKIP_SMOKE= --
-grep -q 'not checked: smoke' <<<"$out" || fail "smoke slot message missing"
+# Smoke step, happy path: default profiles select kubernetes and runtime-docker.
+run_case --
+((rc == 0)) || fail "smoke happy path: rc=$rc $out"
+grep -q '^sudo .*-i bash -c.*smoke' "$LOG" || fail "smoke should run through a login shell: $(grep '^sudo' "$LOG")"
+grep -qx 'k3d cluster create test-install-smoke --network k3d-lan --wait --timeout 300s --registry-use k3d-shared-registry:5000' "$LOG" ||
+  fail "k3d create: $(grep '^k3d' "$LOG")"
+grep -q '^kubectl --context k3d-test-install-smoke get nodes' "$LOG" || fail "nodes not polled"
+grep -qx 'k3d cluster delete test-install-smoke' "$LOG" || fail "cluster not deleted"
+grep -qx 'docker run -d --name test-install-web -p 127.0.0.1:8080:80 nginx:stable' "$LOG" || fail "docker run: $(grep '^docker' "$LOG")"
+[[ "$(grep -c '^docker run' "$LOG")" == 1 ]] || fail "docker run exactly once"
+grep -q '^curl .*http://127.0.0.1:8080/' "$LOG" || fail "curl not run"
+grep -qx 'docker rm -f test-install-web' "$LOG" || fail "container not removed"
+[[ "$(grep -c '^docker rm -f test-install-web$' "$LOG")" == 1 ]] || fail "a clean pass removes the container once"
+[[ "$(grep -c '^k3d cluster delete' "$LOG")" == 1 ]] || fail "a clean pass deletes the cluster once"
+[[ "$(last_line)" == 'setup-dev-test-install: PASS' ]] || fail "smoke pass last line: $(last_line)"
+# Smoke runs after verify.
+[[ "$(grep -nE '^(verify|k3d cluster create)' "$LOG" | head -1)" == *verify* ]] || fail "smoke must follow verify"
+
+# The skip hook stays (tests only).
+run_case TEST_INSTALL_SKIP_SMOKE=1 --
+((rc == 0)) || fail "skip hook: $out"
+grep -q 'not checked: smoke (TEST_INSTALL_SKIP_SMOKE)' <<<"$out" || fail "skip-smoke line missing"
+! grep -qE '^(k3d|docker|curl)' "$LOG" || fail "skipped smoke must run nothing"
+
+# Network and registry come from substrate.env like docker-substrate's settings.
+mkdir -p "$tmp/xdg/setup-dev-linux-wsl"
+printf 'SUBSTRATE_NETWORK=custom-net\nSUBSTRATE_REGISTRY=my-reg\nSUBSTRATE_REGISTRY_PORT=5001\n' >"$tmp/xdg/setup-dev-linux-wsl/substrate.env"
+run_case --
+grep -qx 'k3d cluster create test-install-smoke --network custom-net --wait --timeout 300s --registry-use k3d-my-reg:5001' "$LOG" ||
+  fail "substrate.env ignored: $(grep '^k3d' "$LOG")"
+run_case SUBSTRATE_NETWORK=env-net --
+grep -q -- '--network env-net ' "$LOG" || fail "environment must win over substrate.env: $(grep '^k3d' "$LOG")"
+rm -rf "$tmp/xdg"
+
+# Node never Ready: FAIL (smoke), both cleanups logged, and no second result line.
+run_case FAKE_NODE_NOTREADY=1 --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "node never ready: rc=$rc $(last_line)"
+grep -qx 'k3d cluster delete test-install-smoke' "$LOG" || fail "cluster not cleaned after a node failure"
+grep -qx 'docker rm -f test-install-web' "$LOG" || fail "container cleanup not attempted after a node failure"
+[[ "$(grep -c 'setup-dev-test-install:' <<<"$out")" == 1 ]] || fail "exactly one result line: $out"
+! grep -q '^docker run' "$LOG" || fail "the container must not start after the cluster failed"
+# k3d create fails: still FAIL (smoke), cleaned.
+run_case FAKE_K3D_CREATE_FAIL=1 --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "create failure: rc=$rc $(last_line)"
+grep -qx 'k3d cluster delete test-install-smoke' "$LOG" || fail "cluster not cleaned after create failure"
+# curl never succeeds: FAIL (smoke); the container is removed.
+run_case FAKE_CURL_FAIL=1 --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "curl failure: rc=$rc $(last_line)"
+grep -qx 'docker rm -f test-install-web' "$LOG" || fail "container not removed after curl failure"
+# docker run fails.
+run_case FAKE_DOCKER_RUN_FAIL=1 --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "docker run failure: rc=$rc $(last_line)"
+
+# Kubernetes profile not selected: the k3d half says so, the container half runs.
+run_case -- --profiles core,dev,runtime-docker
+((rc == 0)) || fail "no kubernetes: rc=$rc $out"
+grep -qx 'not checked: k3d cluster (kubernetes profile not selected)' <<<"$out" || fail "k3d not-checked line missing: $out"
+! grep -q '^k3d' "$LOG" || fail "k3d must not run without the kubernetes profile"
+grep -qx 'docker run -d --name test-install-web -p 127.0.0.1:8080:80 nginx:stable' "$LOG" || fail "container half must still run"
+# runtime-docker not selected: the whole step is not checked.
+run_case -- --profiles core,dev,kubernetes
+((rc == 0)) || fail "no runtime-docker: rc=$rc $out"
+grep -qx 'not checked: smoke (runtime-docker not selected)' <<<"$out" || fail "smoke not-checked line missing: $out"
+! grep -qE '^(k3d|docker|curl)' "$LOG" || fail "smoke must run nothing without runtime-docker"
+[[ "$(last_line)" == 'setup-dev-test-install: PASS' ]] || fail "not-checked pass last line"
 
 # --profiles passes through to both applies.
 run_case -- --profiles core,dev

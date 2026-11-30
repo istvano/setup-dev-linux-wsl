@@ -17,6 +17,8 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=script/lib/common.sh
 source "$ROOT/script/lib/common.sh"
+# shellcheck source=script/lib/profiles.sh
+source "$ROOT/script/lib/profiles.sh"
 # shellcheck source=script/lib/test-install.sh
 source "$ROOT/script/lib/test-install.sh"
 
@@ -118,13 +120,33 @@ printf '==> verify (new login shell)\n'
 verify_cmd="cd $(printf %q "$ROOT") && SUBSTRATE_NETWORK_SUBNET=$(printf %q "$subnet") ./script/verify --target linux"
 sudo -n -u "$(id -un)" -i bash -c "$verify_cmd" || result verify
 
-# run_smoke: Task 2 replaces this body with the Docker smoke step.
+# run_smoke: the Docker smoke step. The commands run in a new login shell like verify, so
+# the docker group and the chosen subnet apply; the logic is smoke_run in
+# script/lib/test-install.sh. The network and registry names come from the same settings
+# docker-substrate reads. A half that its profile did not install is "not checked".
 run_smoke() {
+  local selected=",${profiles:-$DEFAULT_PROFILES}," want_k3d=0 network registry="" smoke_cmd
   if [[ "${TEST_INSTALL_SKIP_SMOKE:-}" == 1 ]]; then
     printf 'not checked: smoke (TEST_INSTALL_SKIP_SMOKE)\n'
     return 0
   fi
-  printf 'not checked: smoke (not implemented yet)\n'
+  if [[ "$selected" != *,runtime-docker,* ]]; then
+    printf 'not checked: smoke (runtime-docker not selected)\n'
+    return 0
+  fi
+  network="$(substrate_setting SUBSTRATE_NETWORK k3d-lan)"
+  if [[ "$selected" == *,kubernetes,* ]]; then
+    want_k3d=1
+    registry="k3d-$(substrate_setting SUBSTRATE_REGISTRY shared-registry):$(substrate_setting SUBSTRATE_REGISTRY_PORT 5000)"
+  else
+    printf 'not checked: k3d cluster (kubernetes profile not selected)\n'
+  fi
+  smoke_cmd="source $(printf %q "$ROOT/script/lib/test-install.sh")"
+  smoke_cmd+="; TEST_INSTALL_SMOKE_INTERVAL=$(printf %q "${TEST_INSTALL_SMOKE_INTERVAL:-5}")"
+  smoke_cmd+=" TEST_INSTALL_SMOKE_NODE_TIMEOUT=$(printf %q "${TEST_INSTALL_SMOKE_NODE_TIMEOUT:-300}")"
+  smoke_cmd+=" TEST_INSTALL_SMOKE_HTTP_TIMEOUT=$(printf %q "${TEST_INSTALL_SMOKE_HTTP_TIMEOUT:-60}")"
+  smoke_cmd+=" smoke_run $(printf %q "$network") $(printf %q "$registry") $want_k3d"
+  sudo -n -u "$(id -un)" -i bash -c "$smoke_cmd"
 }
 run_smoke || result smoke
 
