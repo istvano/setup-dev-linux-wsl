@@ -376,9 +376,10 @@ while IFS=$'\t' read -r registry package pinned; do
   if [[ -z "$pinned" ]]; then
     not_checked "$package" 'no version is pinned'
   elif fetch "$url"; then
-    latest="$(jq -r "$filter" "$tmp/body")"
+    # A 200 with an unexpected shape must not abort the report (set -e).
+    latest="$(jq -r "$filter" "$tmp/body" 2>/dev/null)" || latest=""
     bump="Bump $package in mcp/catalogue.json (and keep setup-dev-mac's catalogue in step)."
-    retired="$(pin_retired "$registry" "$pinned" "$tmp/body")"
+    retired="$(pin_retired "$registry" "$pinned" "$tmp/body" 2>/dev/null)" || retired=""
     if [[ -n "$retired" ]]; then
       # Withdrawn by the registry: stale whatever the version numbers say.
       report_warn "$package $pinned is $retired; latest is ${latest:-unknown}."
