@@ -116,3 +116,7 @@ Tests and CI:
 - [ ] M46: more curl-pipe spellings to refute (`| /bin/bash`, `sudo -u root bash`,
       `$(curl|sh)`, `source <(curl)`).
 - [ ] M47: the M7 strictness comment in `tests/placement-policy.sh`.
+- [ ] ADR-023 acceptance, by hand: `./bootstrap apply --target wsl` installs both policy
+      files; `claude mcp login atlassian` and `codex mcp login atlassian` both sign in; a
+      Codex session lists the Atlassian tools, which shows Codex accepts the plain-string
+      `identity.url`.

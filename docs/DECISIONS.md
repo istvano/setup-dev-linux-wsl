@@ -559,7 +559,8 @@ Status: accepted, 2026-11-29. Closes L5.
    disabled; configure it as `npx`.
    **Effect on existing servers:** after the first apply every Claude Code MCP server
    outside the catalogue is refused, plugin-supplied servers (often unpinned `npx -y ...`)
-   and every HTTP/SSE server included, since there are no `serverUrl` entries; in Codex a
+   and every HTTP/SSE server included, since there are no `serverUrl` entries (ADR-023
+   adds one); in Codex a
    server is disabled unless its table name equals the catalogue name and its executable
    and args match exactly. `claude mcp list` and Codex's disabled-server report show what
    was blocked, and the apply step logs a notice when it installs or replaces a file.
@@ -874,3 +875,43 @@ CI installs. setup-dev-mac has a `script/update-report` for the same reason.
 Rejected: folding the checks into verify (it must not need the network); a CI job (it
 cannot see the installed machine); an auto-bump or lock-file writer (a pin changes by a
 reviewed commit).
+
+## ADR-023: Atlassian by URL; mcp-remote removed
+
+Status: accepted, 2026-11-30. Follows setup-dev-mac ADR-059 and setup-dev-win ADR-032.
+Design: `docs/superpowers/specs/2026-11-30-atlassian-direct-design.md`. Supersedes
+ADR-019 point 1 only where it says every entry is an exact command, and point 8 only where
+it says the catalogue has no `serverUrl` entry. ADR-019 is otherwise unchanged.
+
+1. **Two entry kinds.** `atlassian` was `npx -y mcp-remote@0.17.2 https://mcp.atlassian.com/v1/mcp`,
+   a local stdio proxy for a remote server. It is now `{ "name": "atlassian", "url":
+   "https://mcp.atlassian.com/v2/mcp" }`, and both agents connect to it directly. A
+   catalogue entry is exactly `{name, command}` or `{name, url}`. A URL must be https, hold
+   no `*`, and hold no whitespace or control character; `script/agent-policy` refuses
+   anything else before it renders. Atlassian moves v1 usage onto the v2 tools on
+   2027-03-01, so v2 is the endpoint to be on.
+2. **Claude Code.** A URL entry renders as `{ "serverUrl": "..." }`, so
+   `managed-settings.json` stays byte for byte the Mac's file.
+3. **Codex.** A URL entry renders as `[mcp_servers.atlassian.identity]` with
+   `url = "https://mcp.atlassian.com/v2/mcp"`. That is the plain-string form, the only TOML
+   syntax OpenAI's managed-configuration page shows (`identity = { url =
+   "https://example.com/mcp" }`). The page says URL rules support exact, prefix and regex
+   matching but documents no TOML for a matcher table, so none is written. Verify the
+   string form is an exact match by hand (TASKS).
+4. **update-report.** The URL entry has no version to compare, so the MCP section prints
+   `not checked: atlassian (remote URL, no version pin)` and makes no network request for
+   it. Its comparison with the Mac's file treats the entry as `{"serverUrl": ...}`.
+5. **mcp-remote review.** Version 0.17.2 was reviewed on 2026-11-30. The repository moved
+   from geelen/mcp-remote to punkpeye/mcp-remote in 2026-08. The review found no malicious
+   code and no telemetry, and one Medium: proactive token refresh (`doRefreshTokens` in
+   `src/lib/node-oauth-client-provider.ts`) sends the refresh token to the currently
+   advertised authorization server without checking it against the token's issuer. The v2
+   endpoint needs no proxy: it answers 401 with `resource_metadata`, names one
+   authorization server on auth.atlassian.com, supports dynamic client registration and
+   PKCE S256, and issues refresh tokens, so each client does the OAuth itself. Removing
+   the proxy removes the issue and a package that ran as the user.
+6. **Operator effect.** The old stdio servers no longer match. Migration is in OPERATIONS,
+   "Moving Atlassian off mcp-remote".
+
+Rejected: a Codex matcher table for the URL (undocumented TOML); keeping mcp-remote at
+a newer pin (the proxy is the thing being removed); pinning v1 (Atlassian retires it).
