@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Report whether containers can use the GPU right now, per vendor.
+#   script/gpu-check --vendors CSV [--target wsl|linux] [--container]
+#
+# For each vendor: one line "gpu <vendor>: present|absent|stale|failed", then details
+# (`note:` lines for absent, which verify shows under a pass). Then the display adapters
+# no requested vendor covers: "note: other GPUs (not used by containers): <name>; <name>".
+# Exit 1 when any vendor is stale or failed, or the container check fails.
+#
+# Vendor logic is in script/lib/gpu-<vendor>.sh (gpu_vendor_state_<vendor>,
+# gpu_vendor_container_<vendor>); script/lib/gpu.sh lists the display adapters (Windows
+# PnP on wsl, sysfs on linux). Vendor names are checked against ^[a-z0-9]+$ before any
+# file is sourced, so --vendors cannot name a path.
+#
+# --container (only when every requested vendor is present) runs a GPU container and
+# requires it to see the same GPUs as the distro. It may pull an image, so verify does not
+# use it; it is an acceptance check (docs/OPERATIONS.md).
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+# shellcheck source=script/lib/gpu.sh
+source "$ROOT/script/lib/gpu.sh"
+
+usage() {
+  echo 'Usage: script/gpu-check --vendors CSV [--target wsl|linux] [--container]' >&2
+  exit 1
+}
+
+vendors=""
+target=""
+container=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --vendors)
+      require_value "$1" "${2:-}"
+      vendors="$2"
+      shift 2
+      ;;
+    --target)
+      require_value "$1" "${2:-}"
+      target="$2"
+      shift 2
+      ;;
+    --container)
+      container=1
+      shift
+      ;;
+    *) usage ;;
+  esac
+done
+[[ -n "$vendors" ]] || usage
+[[ -n "$target" ]] || target="$(detect_target)"
+[[ "$target" == wsl || "$target" == linux ]] || usage
+require_not_root
+
+rc=0
+known=()
+IFS=',' read -r -a requested <<<"$vendors"
+for vendor in "${requested[@]}"; do
+  if [[ "$vendor" =~ ^[a-z0-9]+$ && -f "$ROOT/script/lib/gpu-$vendor.sh" ]]; then
+    # shellcheck source=/dev/null  # one file per vendor, name validated above
+    source "$ROOT/script/lib/gpu-$vendor.sh"
+  fi
+  if [[ "$vendor" =~ ^[a-z0-9]+$ ]] && declare -F "gpu_vendor_state_$vendor" >/dev/null; then
+    known+=("$vendor")
+  else
+    printf 'failed: unknown GPU vendor %s\n' "$vendor"
+    rc=1
+  fi
+done
+((${#known[@]} > 0)) || exit "$rc"
+
+# gpu_display_devices writes nothing to stderr on success, so merging keeps the device
+# list clean and turns a failure into its message.
+devices_failed=0
+devices="$(gpu_display_devices "$target" 2>&1)" || devices_failed=1
+
+states=()
+for vendor in "${known[@]}"; do
+  if ((devices_failed)); then
+    printf 'gpu %s: failed\nfailed: %s\n' "$vendor" "$devices"
+    states+=(failed)
+    rc=1
+    continue
+  fi
+  status=0
+  out="$("gpu_vendor_state_$vendor" "$target" "$devices")" || status=$?
+  printf '%s\n' "$out"
+  ((status == 0)) || rc=1
+  line="${out%%$'\n'*}"
+  states+=("${line#"gpu $vendor: "}")
+done
+
+if ((devices_failed == 0)); then
+  others=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    owner="$(gpu_vendor_name "${line%%$'\t'*}")"
+    owner="${owner,,}"
+    [[ -n "$owner" && " ${known[*]} " == *" $owner "* ]] || others+="${line#*$'\t'}; "
+  done <<<"$devices"
+  [[ -z "$others" ]] || printf 'note: other GPUs (not used by containers): %s\n' "${others%; }"
+fi
+
+if ((container)); then
+  skip=""
+  for state in "${states[@]}"; do
+    case "$state" in
+      present) ;;
+      absent) [[ -n "$skip" ]] || skip='no GPU' ;;
+      *) skip='not every GPU vendor is present' ;;
+    esac
+  done
+  if [[ -n "$skip" ]]; then
+    printf 'note: container check skipped (%s)\n' "$skip"
+  else
+    for vendor in "${known[@]}"; do
+      if declare -F "gpu_vendor_container_$vendor" >/dev/null; then
+        "gpu_vendor_container_$vendor" || rc=1
+      else
+        printf 'failed: no container check for GPU vendor %s\n' "$vendor"
+        rc=1
+      fi
+    done
+  fi
+fi
+
+exit "$rc"

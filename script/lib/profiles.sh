@@ -21,6 +21,7 @@ VALID_PROFILES=(
   runtime-docker
   ai-agents
   gpu-nvidia
+  gpu-cuda
 )
 
 validate_profiles() {

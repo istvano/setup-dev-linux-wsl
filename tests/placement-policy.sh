@@ -252,6 +252,18 @@ grep -qxF 'contains -- $HOME/.krew/bin $PATH; or set -gxa PATH $HOME/.krew/bin' 
 }
 compgen -G "$ROOT/chezmoi/dot_local/bin/*" >/dev/null
 
+# CUDA (gpu-cuda): /usr/local/cuda/bin is put first on PATH only where it exists, and
+# re-sourcing never duplicates it. The same rule in both shells, in every rendering.
+# shellcheck disable=SC2016  # the shells' own variables, matched literally
+grep -qxF '[[ -d /usr/local/cuda/bin ]] && path=(/usr/local/cuda/bin ${path:#/usr/local/cuda/bin})' <<<"$zsh_rendered" || {
+  echo 'zshrc lacks the guarded, de-duplicated /usr/local/cuda/bin PATH entry.' >&2
+  exit 1
+}
+grep -qxF 'test -d /usr/local/cuda/bin; and fish_add_path -gpm /usr/local/cuda/bin' <<<"$fish_rendered" || {
+  echo 'config.fish lacks the guarded /usr/local/cuda/bin PATH entry.' >&2
+  exit 1
+}
+
 # Both shells export the ripgrep config path (rg reads no default location) and
 # GPG_TTY, and use plain `bat`: Homebrew installs it as bat, not Debian's batcat.
 assert_match 'RIPGREP_CONFIG_PATH' "$ZSHRC" "$FISHRC"
@@ -444,7 +456,7 @@ assert_match '^brew "pandoc"' "$ROOT/profiles/docs.Brewfile"
 refute_match '^brew "(azure-cli|gcloud-cli|google-cloud-sdk)"' "$ROOT/profiles"
 assert_match '^google-cloud-cli +cloud-gcp ' "$ROOT/apt/vendor.list"
 assert_match '^azure-cli +cloud-azure ' "$ROOT/apt/vendor.list"
-for vendor_profile in runtime-docker ai-agents cloud-gcp gpu-nvidia; do
+for vendor_profile in runtime-docker ai-agents cloud-gcp gpu-nvidia gpu-cuda; do
   [[ -f "$ROOT/profiles/$vendor_profile.Brewfile" ]] || {
     printf 'missing fragment for vendor-apt profile: %s\n' "$vendor_profile" >&2
     exit 1

@@ -20,6 +20,7 @@ declare -A FPR=(
   ["google-cloud"]=35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3
   ["nvidia-container-toolkit"]=C95B321B61E88C1809C4F759DDCAE044F796ECB0
   [anthropic]=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+  ["nvidia-cuda"]=14BAFBC7562AD710CA04E69905FBB6DA60DF8A40
 )
 LIST="$ROOT/apt/vendor.list"
 SCRIPT="$ROOT/script/apt-vendor"
@@ -43,10 +44,10 @@ while IFS= read -r line; do
   [[ -f "$ROOT/apt/keys/$key.asc" ]] || fail "Missing apt/keys/$key.asc"
   ids+=("$id")
 done <"$LIST"
-for id in docker azure-cli google-cloud-cli nvidia-container-toolkit anthropic; do
+for id in docker azure-cli google-cloud-cli nvidia-container-toolkit nvidia-cuda anthropic; do
   [[ " ${ids[*]} " == *" $id "* ]] || fail "apt/vendor.list has no repository $id"
 done
-[[ "${#ids[@]}" -eq 5 ]] || fail "apt/vendor.list should list exactly five repositories, has ${#ids[@]}"
+[[ "${#ids[@]}" -eq 6 ]] || fail "apt/vendor.list should list exactly six repositories, has ${#ids[@]}"
 
 # No trust shortcuts, no keys from the network at install time, no download-and-run.
 refute_match 'apt-key|trusted=yes|allow-insecure|curl|wget|\| *(ba)?sh' "$SCRIPT"
@@ -125,11 +126,11 @@ run_vendor() {
     PATH="$bin:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_INSTALLED="$tmp/installed" \
       OS_RELEASE_FILE="$tmp/root/os-release" APT_VENDOR_KEYS="$tmp/root/keys-src" \
       APT_KEYRING_DIR="$tmp/root/keyrings" APT_SOURCES_DIR="$tmp/root/sources.list.d" \
-      APT_SOURCES_LIST="$tmp/root/sources.list" "$SCRIPT" "$@" 2>&1
+      APT_SOURCES_LIST="$tmp/root/sources.list" APT_PREFERENCES_DIR="$tmp/root/preferences.d" "$SCRIPT" "$@" 2>&1
   )" || STATUS=$?
 }
 sudo_calls() { grep -c . "$tmp/fake.log" || true; }
-written() { find "$tmp/root/sources.list.d" "$tmp/root/keyrings" -type f 2>/dev/null | wc -l | tr -d ' '; }
+written() { find "$tmp/root/sources.list.d" "$tmp/root/keyrings" "$tmp/root/preferences.d" -type f 2>/dev/null | wc -l | tr -d ' '; }
 
 # Usage errors exit 1 and change nothing.
 for args in '' '--bogus' '--profiles dev' '--target linux' '--profiles dev --target mac' '--profiles --target linux'; do
@@ -185,10 +186,38 @@ grep -qxF 'Suites: stable' "$tmp/root/sources.list.d/anthropic.sources" || fail 
 # One keyring per vendor, named by key: the host can reuse the anthropic one.
 [[ -f "$tmp/root/keyrings/anthropic.asc" && -f "$tmp/root/keyrings/google-cloud.asc" && -f "$tmp/root/keyrings/microsoft.asc" ]] ||
   fail "keyrings are named by vendor key"
-# A linux-only repository is skipped on wsl even when its profile is selected.
+# The NVIDIA Container Toolkit repository is written on wsl as well (L4).
 fresh
 run_vendor --profiles gpu-nvidia --target wsl
-[[ "$STATUS" -eq 0 && ! -e "$tmp/root/sources.list.d/nvidia-container-toolkit.sources" ]] || fail "nvidia must not be written on wsl: $OUT"
+[[ "$STATUS" -eq 0 && -f "$tmp/root/sources.list.d/nvidia-container-toolkit.sources" ]] || fail "nvidia-container-toolkit must be written on wsl: $OUT"
+[[ ! -e "$tmp/root/preferences.d/nvidia-container-toolkit.pref" ]] || fail "a repository without apt/preferences/<id>.pref gets no pin"
+# gpu-cuda: the repository, its driver-blocking pin (exact committed content, installed
+# before any package), and nothing changes on a second apply.
+fresh
+run_vendor --profiles gpu-cuda --target wsl
+[[ "$STATUS" -eq 0 ]] || fail "gpu-cuda run failed: $OUT"
+src="$tmp/root/sources.list.d/nvidia-cuda.sources"
+[[ -f "$src" ]] || fail "nvidia-cuda.sources was not written"
+grep -qxF 'URIs: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64' "$src" || fail "cuda URI wrong"
+grep -qxF 'Suites: /' "$src" || fail "the cuda repository is flat"
+pref="$tmp/root/preferences.d/nvidia-cuda.pref"
+cmp -s "$ROOT/apt/preferences/nvidia-cuda.pref" "$pref" || fail "nvidia-cuda.pref is missing or differs from apt/preferences/nvidia-cuda.pref"
+[[ "$(stat -c %a "$pref" 2>/dev/null || stat -f %Lp "$pref")" == 644 ]] || fail "the pin must be 0644"
+pref_line="$(grep -n 'install .*nvidia-cuda\.pref' "$tmp/fake.log" | head -n1 | cut -d: -f1)"
+inst_line="$(grep -n 'apt-get install' "$tmp/fake.log" | head -n1 | cut -d: -f1)"
+[[ -n "$pref_line" && -n "$inst_line" && "$pref_line" -lt "$inst_line" ]] || fail "the pin must be installed before apt-get install: $(cat "$tmp/fake.log")"
+grep -q 'apt-get install .* cuda-toolkit' "$tmp/fake.log" || fail "cuda-toolkit was not installed"
+: >"$tmp/fake.log"
+run_vendor --profiles gpu-cuda --target wsl
+[[ "$STATUS" -eq 0 && "$(sudo_calls)" -eq 0 ]] || fail "a second gpu-cuda apply must change nothing: $OUT $(cat "$tmp/fake.log")"
+run_vendor --profiles gpu-cuda --target wsl --check
+[[ "$STATUS" -eq 0 ]] || fail "--check after a gpu-cuda apply should pass: $OUT"
+rm -f "$pref"
+run_vendor --profiles gpu-cuda --target wsl --check
+[[ "$STATUS" -eq 1 && "$OUT" == *nvidia-cuda.pref* ]] || fail "--check must report the missing pin: $OUT"
+printf 'x\n' >"$pref"
+run_vendor --profiles gpu-cuda --target wsl --check
+[[ "$STATUS" -eq 1 && "$OUT" == *nvidia-cuda.pref* ]] || fail "--check must report a differing pin: $OUT"
 # Docker Engine is installed inside WSL, so its repository is written there too.
 fresh
 run_vendor --profiles runtime-docker --target wsl
@@ -312,8 +341,14 @@ run_vendor --profiles runtime-docker,ai-agents --target linux --check
 [[ "$OUT" == *docker-ce* && "$OUT" == *claude-code* ]] || fail "--check should list the missing packages: $OUT"
 [[ "$OUT" == *docker.sources* ]] || fail "--check should report the missing source: $OUT"
 [[ "$(sudo_calls)" -eq 0 && "$(written)" -eq 0 ]] || fail "--check must not call sudo or write"
-# A selected profile on the wrong target is not demanded.
-run_vendor --profiles gpu-nvidia --target wsl --check
+# A selected profile on the wrong target is not demanded (no row is target-limited now,
+# so a one-off catalogue holds a linux-only row to prove the skip still works).
+fresh
+printf 'only-linux  gpu-nvidia  linux  https://example.invalid/repo  /  -  docker  %s  somepkg\n' "${FPR[docker]}" >"$tmp/root/list"
+STATUS=0
+OUT="$(PATH="$bin:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_INSTALLED="$tmp/installed" APT_VENDOR_LIST="$tmp/root/list" \
+  APT_VENDOR_KEYS="$tmp/root/keys-src" APT_KEYRING_DIR="$tmp/root/keyrings" APT_SOURCES_DIR="$tmp/root/sources.list.d" \
+  APT_SOURCES_LIST="$tmp/root/sources.list" APT_PREFERENCES_DIR="$tmp/root/preferences.d" "$SCRIPT" --profiles gpu-nvidia --target wsl --check 2>&1)" || STATUS=$?
 [[ "$STATUS" -eq 0 ]] || fail "--check must not demand a repository for another target: $OUT"
 
 echo 'apt-vendor tests passed.'

@@ -45,12 +45,18 @@ apply (ADR-015).
 
 Default: core, dev, security, kubernetes, backup, runtime-docker (ADR-018). Opt-in: productivity-extra,
 security-scan, cloud, cloud-aws, cloud-azure, cloud-gcp, docs,
-ai-agents, gpu-nvidia (ADR-010). Each is a `profiles/<name>.Brewfile` fragment of
-formulae only. `gcloud`, `azure-cli`, Docker Engine, Claude Code and the NVIDIA
-Container Toolkit come from signed vendor apt repositories (`apt/vendor.list`,
-`script/apt-vendor`), so the fragments of runtime-docker, ai-agents, cloud-gcp and
-gpu-nvidia are empty, except that runtime-docker carries one formula, `skopeo` (a
-daemonless registry client). gpu-nvidia is refused on `--target wsl` until milestone L4.
+ai-agents, gpu-nvidia, gpu-cuda (ADR-010). Each is a `profiles/<name>.Brewfile` fragment of
+formulae only. `gcloud`, `azure-cli`, Docker Engine, Claude Code, the NVIDIA
+Container Toolkit and the CUDA toolkit come from signed vendor apt repositories (`apt/vendor.list`,
+`script/apt-vendor`), so the fragments of runtime-docker, ai-agents, cloud-gcp,
+gpu-nvidia and gpu-cuda are empty, except that runtime-docker carries one formula, `skopeo` (a
+daemonless registry client). gpu-nvidia works on both targets and needs runtime-docker;
+gpu-cuda stands alone and its apt pin (`apt/preferences/nvidia-cuda.pref`) keeps every
+Linux display driver out.
+GPU state is organised by vendor (ADR-020): `script/lib/gpu.sh` is vendor-neutral and
+`script/lib/gpu-nvidia.sh` holds NVIDIA's logic. `script/gpu-setup` configures Docker's nvidia
+runtime; `script/gpu-check` reports `present`, `absent`, `stale` or `failed` per vendor, and
+`script/verify` runs it whenever a GPU profile is selected (an absent GPU passes with a note).
 runtime-docker works on both targets (ADR-018): Docker Engine lives only inside the
 distro, and `script/docker-substrate` adds the shared network `k3d-lan`, a loopback
 registry and a builder, all stateless; clusters stay project-owned. On the linux target

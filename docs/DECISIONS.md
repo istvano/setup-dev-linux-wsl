@@ -17,8 +17,8 @@ on.
 Status: accepted. Spec section 7.1.
 
 Only Ubuntu 26.04 LTS on x86_64 is supported; there are no arm64 branches. Any other
-distro or release fails closed before changes. If a vendor repo needed by a default or
-`gpu-nvidia` profile has no 26.04 packages, the whole repo targets 24.04 LTS for v1.
+distro or release fails closed before changes. If a vendor repo needed by a default,
+`gpu-nvidia` or `gpu-cuda` profile has no 26.04 packages, the whole repo targets 24.04 LTS for v1.
 Repos from different Ubuntu releases are never mixed.
 
 Release check, 2026-11-24 (HTTP 200 for every URL; all four vendors support 26.04, so the
@@ -357,9 +357,9 @@ over to this repository.
 4. **Latest stable, no pins** (ADR-011). Vendor packages install the repository's current
    version; there is no `apt/pins.lock`.
 5. **Targets.** Each row names where it may be written. `runtime-docker` works on both
-   targets (ADR-018, which lifted the original WSL refusal); `gpu-nvidia` stays
-   `--target linux` only until milestone L4, and bootstrap refuses it on `--target wsl`
-   with a message naming that milestone. `cloud-gcp`, `cloud-azure` (azure-cli) and
+   targets (ADR-018, which lifted the original WSL refusal); `gpu-nvidia` also works on
+   both targets since ADR-020 (it was `--target linux` only until milestone L4, and bootstrap
+   refused it on `--target wsl`; it now requires `runtime-docker` instead). `cloud-gcp`, `cloud-azure` (azure-cli) and
    `ai-agents` work on both targets.
 6. **Docker Engine on the linux target** (`runtime-docker`, `script/docker-setup`).
    Rootful dockerd under systemd, packages `docker-ce`, `docker-ce-cli`, `containerd.io`,
@@ -448,10 +448,10 @@ Status: accepted, 2026-11-29. Narrows spec sections 7.6 and 7.7 and amends ADR-0
 3. **runtime-docker is a default profile on both targets**:
    `core,dev,security,kubernetes,backup,runtime-docker`. CI's systemd-less container job
    has no dockerd, so it passes `--profiles core,dev,security,kubernetes,backup`
-   explicitly. `gpu-nvidia` is still refused on wsl.
+   explicitly. (`gpu-nvidia` was refused on wsl when this was written; ADR-020 lifted that.)
 4. **`--add-profiles CSV`** appends to the recorded profile list (keeping its order),
    backs up `chezmoi.toml`, and refuses `--profiles` together with it, an unknown
-   profile and `gpu-nvidia` on wsl. `plan` prints `Would record profiles: ...`. It is how
+   profile and (when this was written; see ADR-020) `gpu-nvidia` on wsl. `plan` prints `Would record profiles: ...`. It is how
    a machine set up before this ADR gains Docker: `./bootstrap apply --add-profiles
    runtime-docker`.
 5. **iptables detection fails closed.** Docker needs the iptables backend that works on the
@@ -567,3 +567,128 @@ Status: accepted, 2026-11-29. Closes L5.
 Rejected: the Codex string-form `identity.command` (ignores arguments); a local copy of the
 Mac's file that is edited by hand (drifts); a shared repository for the catalogue (not
 justified for six servers); Linux-side enforcement on WSL (the operator owns `/etc`).
+
+## ADR-020: GPU in WSL: the Container Toolkit, gpu-check, CUDA as an opt-in profile
+
+Status: accepted, 2026-11-29. Closes L4. Narrows spec section 7.8. Design:
+`docs/superpowers/specs/2026-11-29-gpu-design.md`.
+
+**Context.** The operator runs GPU workloads such as ollama in containers inside the `dev`
+distro, on an RTX 4090 in an eGPU attached to the Windows host, and wants the same to work
+for any NVIDIA GPU (built-in, desktop, external, several) and to provision cleanly with
+none. The repository supplies the path from the container to the GPU and a check of
+whether that path works now; model servers are project services.
+
+**Facts measured on the machine (2026-11-29, eGPU attached).** Windows `nvidia-smi.exe`:
+driver 621.24, CUDA UMD 13.5. In the distro `/usr/lib/wsl/lib/nvidia-smi` sees the same GPU
+on the same bus but reports 620.73.02: the Linux user-mode library version differs from
+the Windows driver version for the same driver, so versions are never compared across the
+two. `/usr/lib/wsl/lib` carries `libcuda.so*` and `libnvidia-ml.so.1` from the Windows
+driver. No NVIDIA or CUDA package was installed and Docker had only `runc`.
+
+| | no GPU | GPU present |
+|---|---|---|
+| `nvidia-smi.exe -L` | exit 4, "NVIDIA-SMI has failed because you do not have sufficient permissions. Please try running as an administrator." | exit 0, `GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-...)` |
+| `nvidia-smi -L` (Linux) | exit 255, "Failed to initialize NVML: N/A" | exit 0, the same UUID |
+| Windows PnP, Display class, present only | only `PCI\VEN_8086...` (Intel) | adds `PCI\VEN_10DE&DEV_2684...` |
+
+**Approaches.** A: the Container Toolkit and Docker configuration only, no CUDA toolkit
+(chosen). B: the spec as written, A plus the CUDA toolkit: several GB and an `nvcc` no
+container workload uses, and a toolkit version tied to the Windows driver's CUDA version,
+which every driver update can break. C: A now, CUDA later; the operator asked for the
+CUDA toolkit as a separate profile now, so it is built as `gpu-cuda` rather than left as a
+TASKS note.
+
+**Decisions.**
+
+1. **Profiles.** `gpu-nvidia` (opt-in) is the NVIDIA Container Toolkit on both targets and
+   requires `runtime-docker`: bootstrap refuses it without, before any change, on both
+   targets. `gpu-cuda` (opt-in, both targets) is the CUDA toolkit; it needs neither
+   `gpu-nvidia` nor Docker. Both are added later with `./bootstrap apply --add-profiles`.
+   The ADR-002 release fallback rule covers `gpu-cuda`'s repository as it does
+   `gpu-nvidia`'s.
+2. **Docker configuration: `script/gpu-setup`.** NVIDIA's install guide
+   (https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html,
+   read 2026-11-29) prescribes `sudo nvidia-ctk runtime configure --runtime=docker` then
+   `sudo systemctl restart docker`, with no CDI step for Docker (CDI is for Podman) and no
+   WSL-specific step. gpu-setup runs exactly that. It restarts Docker when `daemon.json`
+   changed or the running Docker lacks the `nvidia` runtime, so a failed restart heals on
+   the next apply. `docker-setup` keeps the `runtimes` key it adds (ADR-016 item 5).
+3. **`gpu-setup --check` goes through `docker_group_run`, non-interactively.** On a first
+   install the operator's docker group is only pending in the running session (ADR-018
+   item 7), so a plain `docker info` would fail and end the first apply red. The check runs
+   `sudo -n` as the operator, never root, and prints a `not checked:` line when that would
+   prompt, as `docker_usable` does. Reading `runtimes.nvidia` from `daemon.json` instead was
+   rejected: it does not prove dockerd loaded it. (Builder's call, recorded.)
+4. **No Linux display driver.** `cuda`, `cuda-drivers*`, `nvidia-open*` and
+   `nvidia-driver-*` are never installed by this repository, and a test refutes them in
+   `apt/vendor.list`. On WSL a Linux driver breaks the GPU that `/usr/lib/wsl/lib`
+   provides. `gpu-cuda` installs `/etc/apt/preferences.d/nvidia-cuda.pref`
+   (`apt/preferences/nvidia-cuda.pref`, 0644, `Pin-Priority: -1`, origin
+   `developer.download.nvidia.com`) for `cuda cuda-drivers* nvidia-driver-* nvidia-open*
+   nvidia-headless-* nvidia-utils-* nvidia-kernel-* libnvidia-* nvidia-container-toolkit*`. This is wider than the
+   design's list (a controller ruling): on WSL `nvidia-headless-*`, `nvidia-utils-*`,
+   `nvidia-kernel-*` and `libnvidia-*` from that origin would overlay the Windows-provided
+   libcuda too. The CUDA repository also publishes the Container Toolkit family
+   (`nvidia-container-toolkit`, `nvidia-container-toolkit-base`, `libnvidia-container1`,
+   `libnvidia-container-tools`), and the toolkit depends on `libnvidia-container-tools` at
+   an exact version, so a CUDA mirror ahead of GitHub would break apt-vendor's install with
+   unmet dependencies. The whole family is therefore kept on the origin `gpu-nvidia`'s row
+   names (`nvidia.github.io`), which its key assert covers; the pin blocks `libnvidia-*` and
+   `nvidia-container-toolkit*` from the CUDA origin only. The pin is scoped to
+   the CUDA origin, so on `--target linux` the distro's own driver from Ubuntu's archive is
+   untouched.
+5. **No `cuda-keyring`.** The CUDA repository's key is committed as `apt/keys/nvidia-cuda.asc`
+   with its fingerprint asserted, like every vendor key (ADR-016); a package that installs
+   its own key bypasses that assertion, and the .deb also ships a pin of priority 600 that
+   is not wanted. Key: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/60DF8A40.pub,
+   fetched 2026-11-29, fingerprint `14BAFBC7562AD710CA04E69905FBB6DA60DF8A40` (Kitmaker
+   (Ubuntu 26.04), RSA 4096); the key inside NVIDIA's `cuda-keyring_1.1-1_all.deb` has the
+   same fingerprint (the .deb was unpacked in a scratch directory, nothing executed). The
+   repository is flat (`deb ... x86_64/ /`) and ships a 26.04 index, so ADR-002's fallback
+   was not needed. The package is the unversioned `cuda-toolkit` metapackage, newest stable
+   (ADR-011), which depends on no driver.
+6. **Vendor structure.** `script/lib/gpu.sh` is vendor-neutral (profile to vendor mapping,
+   PCI vendor-id names, display adapter listing: Windows PnP on wsl, sysfs on linux).
+   `script/lib/gpu-<vendor>.sh` holds one vendor's `gpu_vendor_state_<vendor>` and
+   `gpu_vendor_container_<vendor>`. A test asserts every vendor the mapping can return has
+   both, so a half-added vendor fails the suite. `gpu-check` validates each `--vendors`
+   entry against `^[a-z0-9]+$` before sourcing, so the argument cannot name a path.
+7. **Windows GPU presence comes from PnP, never from `nvidia-smi.exe`'s message.** The "no
+   GPU" message is the text a genuine permissions fault prints too. Presence is a present
+   Display-class device whose InstanceId starts `PCI\VEN_10DE` (case-insensitive), matched
+   on the id and not the name. With no such device and no Linux `nvidia-smi` at all
+   (Intel- or AMD-only host), the state is `absent`. Each Windows interop call runs under
+   `GPU_CHECK_TIMEOUT` (default 30 s) because interop can stall.
+8. **GPUs are compared by UUID, never by driver version.** From `nvidia-smi -L` and
+   `nvidia-smi.exe -L` (`UUID: (GPU-[0-9a-fA-F-]+)`); nothing assumes GPU 0 or a single GPU.
+   The design's `--query-gpu=uuid,name,pci.bus_id` is replaced by `-L`, which both
+   binaries print identically and which carries the UUID and name.
+9. **Probe image `ubuntu:26.04`, no digest.** `gpu-check --container` runs
+   `docker run --rm --gpus all ubuntu:26.04 nvidia-smi -L`; the Container Toolkit injects
+   `nvidia-smi`, so the image is plain. No digest, per ADR-011 (newest stable, nothing
+   pinned): this repository pins no image and the probe runs nothing but the injected
+   binary. Not run by verify (no image pulls there). (Builder's call, recorded.)
+10. **verify.** With `gpu-nvidia`, inside the runtime-docker block, it runs
+    `gpu-setup --check`. With any vendor selected (`gpu_vendors_for_profiles` non-empty,
+    outside that block so `gpu-cuda` alone is checked) it runs `gpu-check`: `absent`
+    passes and its `note:` lines show under [OK]; `stale` and `failed` fail with the
+    output.
+11. **CUDA toolkit newer than the driver.** With `/usr/local/cuda/version.json` present
+    and the GPU present, the toolkit's version is compared with the driver's `CUDA Version`
+    from the `nvidia-smi` header; newer prints `note: CUDA toolkit X.Y is newer than the
+    driver supports (Z.W); update the NVIDIA driver`, never a failure. The wording names the
+    driver, not the Windows driver, because it applies to both targets.
+
+**Deviation from spec 7.8.** The spec installed the CUDA toolkit with `gpu-nvidia`. Here
+`gpu-nvidia` is the Container Toolkit only and the toolkit is `gpu-cuda` (approach C),
+installed through the key-asserting vendor mechanism instead of `cuda-keyring`.
+
+**Not in scope.** AMD (ROCm) and Intel (oneAPI) containers: their adapters are listed as
+`note: other GPUs (not used by containers): ...`, nothing is installed. CDI-only or rootless
+setups; Kubernetes GPU scheduling. The Windows NVIDIA driver is a manual install (spec
+7.2); reporting it is a setup-dev-win verify task (TASKS.md).
+
+Rejected: a Linux driver or `cuda-drivers` on WSL; `cuda-keyring`; reading the `nvidia-smi.exe`
+permissions message as "no GPU"; comparing driver versions across Windows and Linux; a
+verify that fails when no NVIDIA GPU is present.

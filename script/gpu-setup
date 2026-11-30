@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Make Docker's nvidia runtime available (profile gpu-nvidia, which requires runtime-docker).
+#   script/gpu-setup --profiles CSV [--check]
+#       apply: `sudo nvidia-ctk runtime configure --runtime=docker`, then restart dockerd
+#       only when /etc/docker/daemon.json changed or the running dockerd does not list
+#       the nvidia runtime, so a second run on a configured machine restarts nothing.
+#       --check: report whether `docker info` lists the nvidia runtime. No sudo, no prompt.
+#
+# This is the configuration NVIDIA's Container Toolkit install guide prescribes for Docker
+# (configure the runtime, restart the daemon; no CDI step for Docker; no WSL-specific step;
+# read 2026-11-29). nvidia-ctk comes from nvidia-container-toolkit, which script/apt-vendor
+# installs; the Windows driver supplies the GPU on WSL and no Linux display driver is ever
+# installed. nvidia-ctk adds "runtimes" to daemon.json and leaves other keys alone, which
+# script/docker-setup tolerates.
+#
+# Nothing happens unless gpu-nvidia is selected. Test-only override: GPU_SETUP_DAEMON_JSON.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+
+DAEMON_JSON="${GPU_SETUP_DAEMON_JSON:-/etc/docker/daemon.json}"
+
+usage() {
+  echo 'Usage: script/gpu-setup --profiles CSV [--check]' >&2
+  exit 1
+}
+
+profiles=""
+check=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profiles)
+      require_value "$1" "${2:-}"
+      profiles="$2"
+      shift 2
+      ;;
+    --check)
+      check=1
+      shift
+      ;;
+    *) usage ;;
+  esac
+done
+[[ -n "$profiles" ]] || usage
+
+if [[ ",$profiles," != *,gpu-nvidia,* ]]; then
+  log "gpu-setup: gpu-nvidia not selected, nothing to do."
+  exit 0
+fi
+[[ ",$profiles," == *,runtime-docker,* ]] || die "gpu-nvidia needs runtime-docker; add it to --profiles."
+
+if ((check)); then
+  command_exists nvidia-ctk || {
+    echo "drift: nvidia-ctk is not installed"
+    exit 1
+  }
+  state="$(docker_group_state)"
+  runtimes=""
+  if ! runtimes="$(DOCKER_GROUP_NONINTERACTIVE=1 docker_group_run docker info --format '{{json .Runtimes}}' 2>/dev/null)"; then
+    # Same rule as docker_usable: a pending group that sudo cannot enter without a
+    # password means the question was not asked, which is not drift.
+    if [[ "$state" == pending ]] && ! sudo -n true 2>/dev/null; then
+      echo "not checked: Docker's runtimes (the docker group is not active in this session; open a new terminal)"
+      exit 0
+    fi
+    echo "drift: Docker has no nvidia runtime; run ./bootstrap apply"
+    exit 1
+  fi
+  if [[ "$runtimes" == *'"nvidia"'* ]]; then
+    exit 0
+  fi
+  echo "drift: Docker has no nvidia runtime; run ./bootstrap apply"
+  exit 1
+fi
+
+require_not_root
+command_exists nvidia-ctk || die "nvidia-ctk is not installed; run ./bootstrap apply (apt-vendor installs it)."
+
+# daemon.json is small, so compare its content rather than hash it. An absent file is
+# empty; any other read failure stops the script rather than reading as "unchanged".
+daemon_content() {
+  [[ -e "$DAEMON_JSON" ]] || return 0
+  sudo cat "$DAEMON_JSON" || die "cannot read $DAEMON_JSON."
+}
+before="$(daemon_content)"
+sudo nvidia-ctk runtime configure --runtime=docker
+after="$(daemon_content)"
+# Restart when the file changed, or when the running dockerd does not list the runtime: a
+# restart that failed or was interrupted after nvidia-ctk wrote the file leaves both equal,
+# and only the second test lets the next apply finish the job.
+# The running daemon is asked through docker_group_run, never `sudo docker`; the answer is
+# captured before it is matched, so no pipe closes early on the reader.
+runtimes="$(DOCKER_GROUP_NONINTERACTIVE=0 docker_group_run docker info --format '{{json .Runtimes}}' 2>/dev/null)" || runtimes=""
+restart_reason=""
+if [[ "$before" != "$after" ]]; then
+  restart_reason="daemon.json changed"
+elif [[ "$runtimes" != *'"nvidia"'* ]]; then
+  restart_reason="the running Docker does not list the nvidia runtime"
+fi
+if [[ -n "$restart_reason" ]]; then
+  sudo systemctl restart docker
+  log "Configured Docker's nvidia runtime and restarted docker ($restart_reason)."
+else
+  log "Docker's nvidia runtime is already configured."
+fi

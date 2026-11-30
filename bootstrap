@@ -14,7 +14,7 @@
 #   --git-name NAME         git user.name (chezmoi prompt "Git user.name")
 #   --git-email EMAIL       git user.email (chezmoi prompt "Git user.email")
 #
-# Order: guards, apt-base, docker conflicts, apt-vendor, docker setup, install-homebrew, packages, agent policy, chezmoi, container substrate, verify. Exit 0 on
+# Order: guards, apt-base, docker conflicts, apt-vendor, docker setup, gpu containers, install-homebrew, packages, agent policy, chezmoi, container substrate, verify. Exit 0 on
 # success, 1 on failure. Never run as root; the individual steps elevate themselves.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -155,14 +155,14 @@ validate_profiles "$profiles"
 require_core_profile "$profiles"
 [[ "$shell_choice" == zsh || "$shell_choice" == fish ]] || die "Unknown --shell: $shell_choice (use zsh or fish)."
 
-# The GPU stack inside WSL belongs to milestone L4; Docker Engine is allowed on wsl.
-# Refused with the guards (and again after a recorded list is adopted), never mid-run.
-require_target_profiles() {
-  [[ "$target" == wsl ]] || return 0
-  [[ ",$profiles," != *",gpu-nvidia,"* ]] ||
-    die "gpu-nvidia is for --target linux for now; GPU inside WSL arrives with milestone L4 (TASKS.md)."
+# gpu-nvidia installs the NVIDIA Container Toolkit, which configures Docker, so it needs
+# runtime-docker on both targets. Refused with the guards (and again after a recorded
+# list is adopted), never mid-run.
+require_profile_dependencies() {
+  [[ ",$profiles," != *",gpu-nvidia,"* || ",$profiles," == *",runtime-docker,"* ]] ||
+    die "gpu-nvidia needs runtime-docker: the NVIDIA Container Toolkit configures Docker. Add runtime-docker or drop gpu-nvidia."
 }
-require_target_profiles
+require_profile_dependencies
 
 CHEZMOI_CONFIG="$(chezmoi_config_path)"
 
@@ -216,7 +216,7 @@ reconcile_with_chezmoi_data() {
   fi
   validate_profiles "$profiles"
   require_core_profile "$profiles"
-  require_target_profiles
+  require_profile_dependencies
   recorded=1
   log "Using the profiles, shell and identity recorded in $CHEZMOI_CONFIG."
   # profiles holds the record plus --add-profiles, so this is "recorded without it and
@@ -385,6 +385,8 @@ run_step "apt base packages" "$ROOT/script/apt-base"
 run_step "docker conflicts" "$ROOT/script/docker-setup" --profiles "$profiles" --remove-conflicts
 run_step "vendor apt" "$ROOT/script/apt-vendor" --profiles "$profiles" --target "$target"
 run_step "Docker Engine" "$ROOT/script/docker-setup" --profiles "$profiles"
+# The nvidia runtime needs dockerd running and nvidia-ctk from the vendor step.
+run_step "GPU containers" "$ROOT/script/gpu-setup" --profiles "$profiles"
 run_step "Homebrew" "$ROOT/script/install-homebrew"
 activate_homebrew || [[ "$command_name" == plan ]] || die "Homebrew did not activate after install."
 run_step "Homebrew packages" "$ROOT/script/packages" --profiles "$profiles" --shell "$shell_choice"

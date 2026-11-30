@@ -14,9 +14,12 @@
 #   packages  the packages this repository supplies, comma separated; unpinned (ADR-011)
 # Suites were checked against the vendors' Release indexes on 2026-11-26: docker and
 # azure-cli publish "resolute" (Ubuntu 26.04); the other three are release-agnostic.
-# The NVIDIA repository is architecture-specific; this repository is x86_64 only.
+# The NVIDIA repositories are architecture-specific; this repository is x86_64 only.
+# A repository may have apt/preferences/<id>.pref, installed by script/apt-vendor as
+# /etc/apt/preferences.d/<id>.pref before its packages (nvidia-cuda blocks every driver).
 docker                    runtime-docker  both   https://download.docker.com/linux/ubuntu                    @codename  stable  docker                    9DC858229FC7DD38854AE2D88D81803C0EBFCD88  docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin
 azure-cli                 cloud-azure     both   https://packages.microsoft.com/repos/azure-cli              @codename  main    microsoft                 BC528686B50D79E339D3721CEB3E94ADBE1229CF  azure-cli
 google-cloud-cli          cloud-gcp       both   https://packages.cloud.google.com/apt                       cloud-sdk  main    google-cloud              35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3  google-cloud-cli
-nvidia-container-toolkit  gpu-nvidia      linux  https://nvidia.github.io/libnvidia-container/stable/deb/amd64  /       -       nvidia-container-toolkit  C95B321B61E88C1809C4F759DDCAE044F796ECB0  nvidia-container-toolkit
+nvidia-container-toolkit  gpu-nvidia      both   https://nvidia.github.io/libnvidia-container/stable/deb/amd64  /       -       nvidia-container-toolkit  C95B321B61E88C1809C4F759DDCAE044F796ECB0  nvidia-container-toolkit
+nvidia-cuda               gpu-cuda        both   https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64  /          -       nvidia-cuda               14BAFBC7562AD710CA04E69905FBB6DA60DF8A40  cuda-toolkit
 anthropic                 ai-agents       both   https://downloads.claude.ai/claude-code/apt/stable          stable     main    anthropic                 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE  claude-code

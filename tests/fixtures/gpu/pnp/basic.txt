@@ -1,0 +1,1 @@
+ROOT\BasicDisplay\0000	Microsoft Basic Display Adapter

@@ -20,7 +20,13 @@ done <"$ROOT/apt/base.list"
 # Containers own docker; the NVIDIA driver belongs to the Windows host or the distro.
 # The vendor catalogue may carry nvidia-container-toolkit (gpu-nvidia, ADR-003) but never a driver.
 refute_match '^(docker\.io|podman-docker|cuda-drivers|nvidia-[a-z0-9-]+)[[:space:]]' "$ROOT/apt/base.list"
-refute_match '(^|,)(docker\.io|podman-docker|cuda-drivers|nvidia-driver[a-z0-9-]*)(,|[[:space:]]|$)' "$ROOT/apt/vendor.list"
+# gpu-cuda (ADR-020) adds the toolkit, never `cuda` (which depends on a driver) or a driver.
+refute_match '(^|[[:space:],])(cuda|cuda-drivers[a-z0-9-]*|nvidia-open[a-z0-9-]*|nvidia-driver[a-z0-9-]*)(,|[[:space:]]|$)' "$ROOT/apt/vendor.list"
+# The packages apt/preferences/nvidia-cuda.pref blocks never appear in the catalogue, so
+# catalogue and pin cannot drift. libnvidia-container* is the toolkit's own and may appear.
+refute_match '(^|[[:space:],])(nvidia-utils-|nvidia-headless-|nvidia-kernel-|libnvidia-([^c]|c[^o]))' "$ROOT/apt/vendor.list"
+assert_match '^Package: .*nvidia-container-toolkit\*' "$ROOT/apt/preferences/nvidia-cuda.pref"
+assert_match '^nvidia-cuda +gpu-cuda +both .* cuda-toolkit$' "$ROOT/apt/vendor.list"
 
 [[ -x "$ROOT/script/apt-base" ]] || fail "script/apt-base is missing or not executable"
 

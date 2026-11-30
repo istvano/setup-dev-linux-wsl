@@ -14,6 +14,9 @@
 # Order, so a bad input changes nothing: every key's fingerprint is checked against the
 # catalogue, and every existing APT source is scanned for the same URI under another
 # Signed-By (APT refuses ALL sources when one URI has two), before the first write.
+# A repository with a file apt/preferences/<id>.pref also gets it as
+# /etc/apt/preferences.d/<id>.pref (0644), installed BEFORE that repository's packages
+# are, so a pin that keeps packages out is in force for the install that follows.
 # Nothing is ever uninstalled or removed (repository convention). Keys come only from
 # the committed files: no network fetch, no legacy trust store, no downloaded script.
 #
@@ -23,7 +26,7 @@
 # unreadable source file stops the run: a conflict cannot be ruled out.
 #
 # Test-only overrides; do not set in normal use: APT_VENDOR_LIST, APT_VENDOR_KEYS,
-# APT_KEYRING_DIR, APT_SOURCES_DIR, APT_SOURCES_LIST, OS_RELEASE_FILE.
+# APT_KEYRING_DIR, APT_SOURCES_DIR, APT_SOURCES_LIST, APT_PREFERENCES_DIR, APT_VENDOR_PREFS, OS_RELEASE_FILE.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=script/lib/common.sh
@@ -31,6 +34,8 @@ source "$ROOT/script/lib/common.sh"
 
 LIST="${APT_VENDOR_LIST:-$ROOT/apt/vendor.list}"
 KEYS_SRC="${APT_VENDOR_KEYS:-$ROOT/apt/keys}"
+PREFS_SRC="${APT_VENDOR_PREFS:-$ROOT/apt/preferences}"
+PREFS_DIR="${APT_PREFERENCES_DIR:-/etc/apt/preferences.d}"
 KEYRING_DIR="${APT_KEYRING_DIR:-/etc/apt/keyrings}"
 SOURCES_DIR="${APT_SOURCES_DIR:-/etc/apt/sources.list.d}"
 SOURCES_LIST="${APT_SOURCES_LIST:-/etc/apt/sources.list}"
@@ -238,6 +243,11 @@ if ((check)); then
       printf 'drift: source %s differs from the catalogue\n' "$dst"
       drift=1
     fi
+    if [[ -f "$PREFS_SRC/${R_ID[$i]}.pref" ]] &&
+      ! cmp -s "$PREFS_SRC/${R_ID[$i]}.pref" "$PREFS_DIR/${R_ID[$i]}.pref" 2>/dev/null; then
+      printf 'drift: pin %s/%s.pref is missing or differs from apt/preferences/%s.pref\n' "$PREFS_DIR" "${R_ID[$i]}" "${R_ID[$i]}"
+      drift=1
+    fi
     msg="$(conflicts "$i")"
     if [[ -n "$msg" ]]; then
       printf 'conflict: %s\n' "$msg"
@@ -279,7 +289,7 @@ done
 changed=0
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-for dir in "$KEYRING_DIR" "$SOURCES_DIR"; do
+for dir in "$KEYRING_DIR" "$SOURCES_DIR" "$PREFS_DIR"; do
   [[ -d "$dir" ]] || sudo mkdir -p "$dir"
 done
 for i in "${!R_ID[@]}"; do
@@ -299,6 +309,12 @@ for i in "${!R_ID[@]}"; do
     fi
     sudo install -m 0644 "$tmp/${R_ID[$i]}.sources" "$dst"
     log "Wrote $dst"
+    changed=1
+  fi
+  pref="$PREFS_SRC/${R_ID[$i]}.pref"
+  if [[ -f "$pref" ]] && ! cmp -s "$pref" "$PREFS_DIR/${R_ID[$i]}.pref" 2>/dev/null; then
+    sudo install -m 0644 "$pref" "$PREFS_DIR/${R_ID[$i]}.pref"
+    log "Installed pin $PREFS_DIR/${R_ID[$i]}.pref"
     changed=1
   fi
 done

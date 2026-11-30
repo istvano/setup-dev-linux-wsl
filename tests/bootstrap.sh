@@ -72,32 +72,44 @@ refuse "--non-interactive with only a name" "--git-name and --git-email" \
   plan --non-interactive --git-name T
 refuse "option swallowed as a value" "requires a value" plan --profiles --shell fish
 
-# gpu-nvidia is linux-target only for now: refused on --target wsl
-# with the milestone message, by the guards, before any step is printed or run.
+# gpu-nvidia needs runtime-docker on both targets (the toolkit configures Docker): refused
+# by the guards, before any step is printed or run. gpu-cuda stands alone.
 bs_wsl() {
   env -u XDG_CONFIG_HOME HOME="$HOME_T" WSL_DISTRO_NAME=test OS_RELEASE_FILE="$FX/os-release/ubuntu-26.04" UNAME_M=x86_64 \
     KERNEL_OSRELEASE_FILE="$FX/osrelease/wsl" "$B" "$@"
 }
-prof=gpu-nvidia
-{
+bs_linux() {
+  env -u WSL_DISTRO_NAME -u XDG_CONFIG_HOME HOME="$HOME_T" OS_RELEASE_FILE="$FX/os-release/ubuntu-26.04" UNAME_M=x86_64 \
+    KERNEL_OSRELEASE_FILE="$FX/osrelease/plain" "$B" "$@"
+}
+gpu_msg="gpu-nvidia needs runtime-docker: the NVIDIA Container Toolkit configures Docker. Add runtime-docker or drop gpu-nvidia."
+for target in wsl linux; do
   for mode in plan apply; do
     rc=0
-    out="$(bs_wsl "$mode" --target wsl --profiles "core,$prof" 2>&1)" || rc=$?
+    out="$("bs_$target" "$mode" --target "$target" --profiles core,gpu-nvidia 2>&1)" || rc=$?
     [[ "$rc" -ne 0 ]] || {
-      printf '%s --profiles core,%s on wsl must fail\n' "$mode" "$prof" >&2
+      printf '%s --profiles core,gpu-nvidia on %s must fail\n' "$mode" "$target" >&2
       exit 1
     }
-    [[ "$out" == *"$prof is for --target linux for now; GPU inside WSL arrives with milestone L4 (TASKS.md)."* ]] || {
-      printf 'wrong refusal for %s on wsl: %s\n' "$prof" "$out" >&2
+    [[ "$out" == *"$gpu_msg"* ]] || {
+      printf 'wrong refusal for gpu-nvidia without runtime-docker on %s: %s\n' "$target" "$out" >&2
       exit 1
     }
     [[ "$out" != *"==> Step"* ]] || {
-      printf 'a step ran before the %s refusal: %s\n' "$prof" "$out" >&2
+      printf 'a step ran before the gpu-nvidia refusal on %s: %s\n' "$target" "$out" >&2
       exit 1
     }
   done
-}
-# The other profiles are accepted on wsl: the refusal there is only for gpu-nvidia.
+  for profiles in core,runtime-docker,gpu-nvidia core,gpu-cuda core,runtime-docker,gpu-nvidia,gpu-cuda; do
+    rc=0
+    out="$("bs_$target" plan --target "$target" --profiles "$profiles" 2>&1)" || rc=$?
+    [[ "$rc" -eq 0 && "$out" == *"==> Step"* && "$out" != *"needs runtime-docker"* ]] || {
+      printf '%s must be accepted on %s (rc %s): %s\n' "$profiles" "$target" "$rc" "$out" >&2
+      exit 1
+    }
+  done
+done
+# The other profiles are accepted on wsl.
 for prof in runtime-docker ai-agents cloud-gcp cloud-azure; do
   out="$(bs_wsl plan --target wsl --profiles "core,$prof" 2>&1 || true)"
   [[ "$out" != *"is for --target linux"* ]] || {
@@ -207,7 +219,8 @@ if command -v chezmoi >/dev/null 2>&1; then
     }
   }
   add_refuse "Unknown profile: nope" plain plan --add-profiles nope
-  add_refuse "gpu-nvidia is for --target linux for now" wsl plan --add-profiles gpu-nvidia
+  add_refuse "gpu-nvidia needs runtime-docker" wsl plan --add-profiles gpu-nvidia
+  add_refuse "gpu-nvidia needs runtime-docker" plain plan --add-profiles gpu-nvidia
   add_refuse "Use --profiles or --add-profiles, not both." plain plan --profiles core --add-profiles dev
   # (f) record_added_profiles rewrites only the profiles line, after a backup.
   record_fn="$(sed -n '/^record_added_profiles() {/,/^}/p' "$B")"
@@ -281,7 +294,7 @@ if command -v chezmoi >/dev/null 2>&1; then
   cp "$B" "$rerun_tree/bootstrap"
   cp -R "$ROOT/script/lib" "$rerun_tree/script/lib"
   cp -R "$ROOT/chezmoi" "$rerun_tree/chezmoi"
-  for stub in apt-base apt-vendor docker-setup docker-substrate install-homebrew packages agent-policy verify; do
+  for stub in apt-base apt-vendor docker-setup gpu-setup docker-substrate install-homebrew packages agent-policy verify; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$rerun_tree/script/$stub"
     chmod +x "$rerun_tree/script/$stub"
   done

@@ -1,0 +1,5 @@
+# Written by script/apt-vendor (ADR-020). A Linux display driver breaks the GPU that
+# WSL provides through /usr/lib/wsl/lib; on --target linux the driver comes from Ubuntu.
+Package: cuda cuda-drivers* nvidia-driver-* nvidia-open* nvidia-headless-* nvidia-utils-* nvidia-kernel-* libnvidia-* nvidia-container-toolkit*
+Pin: origin developer.download.nvidia.com
+Pin-Priority: -1

@@ -68,7 +68,10 @@ proxy file) and the oh-my-zsh git shortcuts (`gst`, `gco`, ...). See OPERATIONS.
 | docs | no | d2 and pandoc for diagrams and documents |
 | runtime-docker | yes (linux and wsl) | Docker Engine from Docker's signed apt repository, rootful under systemd, you in the root-equivalent `docker` group, `daemon.json` log driver `local`, plus `skopeo` (daemonless image inspect and copy); removes `docker.io` and `podman-docker` first (`script/docker-setup`); then the container substrate: network `k3d-lan`, loopback registry, builder `dev` (`script/docker-substrate`, ADR-018) |
 | ai-agents | no | Claude Code from Anthropic's signed apt repository |
-| gpu-nvidia | no | NVIDIA Container Toolkit from NVIDIA's signed apt repository (`--target linux` only for now) |
+| gpu-nvidia | no | NVIDIA Container Toolkit, Docker `--gpus` (both targets; needs runtime-docker), from NVIDIA's signed apt repository |
+| gpu-cuda | no | CUDA toolkit from NVIDIA's repository, opt-in; no driver |
+
+`./script/gpu-check` reports whether containers can use the GPU now, for any NVIDIA GPU or none (ADR-020); `./script/verify` runs it when a GPU profile is selected.
 
 ## Documentation
 
