@@ -39,12 +39,14 @@ check_packages() {
   return "$missing"
 }
 
+# DPkg::Lock::Timeout: when another apt (apt-daily, unattended-upgrades) holds the lock,
+# wait for it up to 600 s instead of failing at once.
 install_packages() {
   local packages=()
   mapfile -t packages < <(read_packages)
   [[ "${#packages[@]}" -gt 0 ]] || die "No packages in $LIST"
-  sudo apt-get update
-  sudo apt-get install -y --no-install-recommends "${packages[@]}"
+  sudo apt-get -o DPkg::Lock::Timeout=600 update
+  sudo apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends "${packages[@]}"
 }
 
 case "${1:-}" in

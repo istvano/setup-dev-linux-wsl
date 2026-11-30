@@ -30,6 +30,15 @@ assert_match '^nvidia-cuda +gpu-cuda +both .* cuda-toolkit$' "$ROOT/apt/vendor.l
 
 [[ -x "$ROOT/script/apt-base" ]] || fail "script/apt-base is missing or not executable"
 
+# Every apt-get call waits for a lock another apt holds (apt-daily, unattended-upgrades)
+# rather than failing at once: DPkg::Lock::Timeout, in both apt scripts.
+for script in "$ROOT/script/apt-base" "$ROOT/script/apt-vendor"; do
+  calls="$(grep -E '^[^#]*apt-get ' "$script")" || fail "no apt-get call found in $script"
+  while IFS= read -r line; do
+    [[ "$line" == *'apt-get -o DPkg::Lock::Timeout=600 '* ]] || fail "apt-get without -o DPkg::Lock::Timeout=600 in $script: $line"
+  done <<<"$calls"
+done
+
 # Usage errors exit 1, like every other script (2 is not a usage convention here).
 for args in --bogus '--check extra'; do
   status=0

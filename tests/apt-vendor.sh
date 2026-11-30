@@ -81,6 +81,7 @@ FAKE
 cat >"$bin/apt-get" <<'FAKE'
 #!/usr/bin/env bash
 printf 'apt-get %s\n' "$*" >>"$FAKE_LOG"
+while [[ "${1:-}" == -o ]]; do shift 2; done
 if [[ "${1:-}" == install ]]; then
   shift
   for arg in "$@"; do [[ "$arg" == -* ]] || printf '%s\n' "$arg" >>"$FAKE_INSTALLED"; done
@@ -158,8 +159,8 @@ for expected in 'Types: deb' 'URIs: https://download.docker.com/linux/ubuntu' 'S
 done
 cmp -s "$tmp/root/keys-src/docker.asc" "$tmp/root/keyrings/docker.asc" || fail "the docker key was not installed"
 [[ "$(sed -n 1p "$src")" == '# Managed by'* ]] || fail "docker.sources lacks the managed-by header"
-grep -qx 'apt-get update' "$tmp/fake.log" || grep -q 'apt-get update' "$tmp/fake.log" || fail "apt-get update was not run"
-grep -q 'apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin' "$tmp/fake.log" ||
+grep -qx 'apt-get -o DPkg::Lock::Timeout=600 update' "$tmp/fake.log" || fail "apt-get update (with the lock timeout) was not run: $(cat "$tmp/fake.log")"
+grep -q 'apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin' "$tmp/fake.log" ||
   fail "docker packages were not installed: $(cat "$tmp/fake.log")"
 refute_match 'cloud-sdk|nvidia|resolute stable' "$tmp/root/sources.list.d"
 
@@ -204,9 +205,9 @@ pref="$tmp/root/preferences.d/nvidia-cuda.pref"
 cmp -s "$ROOT/apt/preferences/nvidia-cuda.pref" "$pref" || fail "nvidia-cuda.pref is missing or differs from apt/preferences/nvidia-cuda.pref"
 [[ "$(stat -c %a "$pref" 2>/dev/null || stat -f %Lp "$pref")" == 644 ]] || fail "the pin must be 0644"
 pref_line="$(grep -n 'install .*nvidia-cuda\.pref' "$tmp/fake.log" | head -n1 | cut -d: -f1)"
-inst_line="$(grep -n 'apt-get install' "$tmp/fake.log" | head -n1 | cut -d: -f1)"
+inst_line="$(grep -n 'apt-get .*install' "$tmp/fake.log" | head -n1 | cut -d: -f1)"
 [[ -n "$pref_line" && -n "$inst_line" && "$pref_line" -lt "$inst_line" ]] || fail "the pin must be installed before apt-get install: $(cat "$tmp/fake.log")"
-grep -q 'apt-get install .* cuda-toolkit' "$tmp/fake.log" || fail "cuda-toolkit was not installed"
+grep -q 'apt-get -o DPkg::Lock::Timeout=600 install .* cuda-toolkit' "$tmp/fake.log" || fail "cuda-toolkit was not installed"
 : >"$tmp/fake.log"
 run_vendor --profiles gpu-cuda --target wsl
 [[ "$STATUS" -eq 0 && "$(sudo_calls)" -eq 0 ]] || fail "a second gpu-cuda apply must change nothing: $OUT $(cat "$tmp/fake.log")"

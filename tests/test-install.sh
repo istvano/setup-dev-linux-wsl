@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # script/test-install and its subnet helpers. Runs the real script in a temporary copy of
-# the layout, with a fake bootstrap, script/verify, sudo and cloud-init that log their
-# argv and exit with a status chosen by the environment.
+# the layout, with a fake bootstrap, script/verify, sudo, getent, systemctl and cloud-init
+# that log their argv and exit with a status chosen by the environment. The fake sudo
+# treats -i as sudo and sudo-rs do, so a `$` handed to the login shell fails here too.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tests/lib.sh
@@ -18,6 +19,27 @@ LIB="$ROOT/script/lib/test-install.sh"
 
 refute_match 'rm -rf|--force' "$SCRIPT" "$LIB"
 assert_match '^  test-install$' "$ROOT/script/test"
+
+# Static: nothing handed to `sudo ... -i` carries a `$`. sudo -i rebuilds the command for
+# the login shell escaping all but letters, digits, _ - and $, so a `$` is expanded there,
+# where sudo has reset the environment. One sudo -i call, in as_login_user, which refuses a
+# `$` at run time; every caller passes a variable whose assignments build no literal `$`
+# (no `\$` inside double quotes, no `$` inside single quotes).
+mapfile -t sudo_i < <(grep -nE '^[^#]*sudo -n [^#]*-i( |$)' "$SCRIPT")
+# shellcheck disable=SC2016 # the pattern matches source text
+if ((${#sudo_i[@]} != 1)) || [[ "${sudo_i[0]}" != *'-i bash -c "$1"' ]]; then
+  fail "sudo -i must appear once, as as_login_user's \`-i bash -c \"\$1\"\`: ${sudo_i[*]}"
+fi
+# shellcheck disable=SC2016 # the patterns match source text
+mapfile -t login_vars < <(grep -oE '^[^#]*as_login_user "\$[a-z_]+"' "$SCRIPT" | sed -E 's/.*"\$([a-z_]+)"$/\1/')
+((${#login_vars[@]} >= 2)) || fail "expected as_login_user calls for verify and smoke, found: ${login_vars[*]}"
+refute_match '^[^#]*as_login_user [^"]|^[^#]*as_login_user "[^$]' "$SCRIPT"
+# ERE: a backslash before a `$`, or a `$` after an opening single quote.
+literal_dollar='\\\$'"|'[^']*"'\$'
+for var in "${login_vars[@]}"; do
+  grep -qE "^[[:space:]]*$var\\+?=" "$SCRIPT" || fail "no assignment of $var found"
+  refute_match "^[[:space:]]*$var\\+?=.*($literal_dollar)" "$SCRIPT"
+done
 
 # --- Pure helpers (common.sh first: it narrows IFS, which the helpers must survive)
 # shellcheck source=script/lib/common.sh
@@ -73,8 +95,33 @@ chmod +x "$nofuser/pgrep"
 PATH="$nofuser" apt_locks_held || fail "without fuser, a running dpkg should read as held"
 printf '#!/bin/sh\nexit 1\n' >"$nofuser/pgrep"
 if PATH="$nofuser" apt_locks_held; then fail "without fuser, no apt process should read as free"; fi
+# unattended-upgrades by its command line: a run is held; the permanent
+# unattended-upgrade-shutdown, whose 15-character name is the same, is not.
+# shellcheck disable=SC2016 # the fake's $1 and $2 are for the fake to expand
+printf '#!/bin/sh\n[ "$1" = -f ] && [ "$2" = %s ]\n' "'/usr/bin/unattended-upgrade( |\$)'" >"$nofuser/pgrep"
+PATH="$nofuser" apt_locks_held || fail "without fuser, a running unattended-upgrade should read as held"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1 $2" = "-x unattended-upgr" ]\n' >"$nofuser/pgrep"
+if PATH="$nofuser" apt_locks_held; then fail "a process named unattended-upgr (the shutdown helper) must not read as held"; fi
+printf '/usr/bin/python3 /usr/bin/unattended-upgrade\n' | grep -qE "$UNATTENDED_UPGRADE_PATTERN" ||
+  fail "the pattern must match an unattended-upgrade run"
+printf '/usr/bin/python3 /usr/bin/unattended-upgrade --download-only\n' | grep -qE "$UNATTENDED_UPGRADE_PATTERN" ||
+  fail "the pattern must match an unattended-upgrade run with arguments"
+if printf '/usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal\n' |
+  grep -qE "$UNATTENDED_UPGRADE_PATTERN"; then
+  fail "the pattern must not match unattended-upgrade-shutdown"
+fi
 unset TEST_INSTALL_LOCK_FILES
 rm -rf "$fakebin" "$nofuser"
+
+# in_cloud_final_stage reads this process's cgroup.
+cg="$(mktemp)"
+printf '0::/system.slice/cloud-final.service\n' >"$cg"
+TEST_INSTALL_CGROUP_FILE="$cg" in_cloud_final_stage || fail "a cloud-final.service cgroup should be detected"
+printf '0::/system.slice/run-u12.service\n' >"$cg"
+if TEST_INSTALL_CGROUP_FILE="$cg" in_cloud_final_stage; then fail "a transient unit is not cloud-final"; fi
+if TEST_INSTALL_CGROUP_FILE="$cg.absent" in_cloud_final_stage; then fail "an unreadable cgroup file is not cloud-final"; fi
+rm -f "$cg"
 
 # --- The script, against fakes
 tmp="$(mktemp -d)"
@@ -106,16 +153,57 @@ cat >"$tree/script/verify" <<'FAKE'
 printf 'verify %s subnet=%s\n' "$*" "${SUBSTRATE_NETWORK_SUBNET:-}" >>"$FAKE_LOG"
 exit "${FAKE_VERIFY:-0}"
 FAKE
-# sudo -n -u USER -i CMD...: log, then run CMD as a login shell stand-in.
+# sudo [-n] [-u USER] [-i] CMD...: log, then run CMD. With -i it does what sudo and sudo-rs
+# do: join the arguments into one string for the login shell, backslash-escaping every
+# character but letters, digits, _ - and $, so the login shell expands any `$` left in it.
+# It also resets the environment the way that matters here: nothing the caller set for the
+# substrate or the smoke step survives into the login shell.
 cat >"$bin/sudo" <<'FAKE'
 #!/usr/bin/env bash
 printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
 [[ -z "${FAKE_SUDO_FAIL:-}" ]] || exit 1
 [[ -z "${FAKE_SUDO_KILL:-}" ]] || kill -TERM $PPID
+login=0
 while [[ "${1:-}" == -* ]]; do
-  case "$1" in -u) shift 2 ;; *) shift ;; esac
+  case "$1" in
+    -u) shift 2 ;;
+    -i)
+      login=1
+      shift
+      ;;
+    *) shift ;;
+  esac
 done
-exec "$@"
+((login)) || exec "$@"
+escaped=""
+for arg in "$@"; do
+  part=""
+  for ((i = 0; i < ${#arg}; i++)); do
+    c="${arg:i:1}"
+    if [[ "$c" == [A-Za-z0-9_\$-] ]]; then
+      part+="$c"
+    else
+      part+="\\$c"
+    fi
+  done
+  escaped+="${escaped:+ }$part"
+done
+while IFS= read -r name; do
+  unset "$name"
+done < <(compgen -e | grep -E '^(SUBSTRATE_|TEST_INSTALL_SMOKE_)' || true)
+exec bash -c "$escaped"
+FAKE
+# getent passwd USER: this user's home is $HOME unless the case says otherwise.
+cat >"$bin/getent" <<'FAKE'
+#!/usr/bin/env bash
+[[ "$1" == passwd && -z "${FAKE_GETENT_FAIL:-}" ]] || exit 2
+printf '%s:x:1000:1000::%s:/bin/bash\n' "$2" "${FAKE_PASSWD_HOME:-$HOME}"
+FAKE
+# systemctl stop UNIT: log; FAKE_SYSTEMCTL_FAIL names a unit that will not stop.
+cat >"$bin/systemctl" <<'FAKE'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >>"$FAKE_LOG"
+[[ "${2:-}" != "${FAKE_SYSTEMCTL_FAIL:-}" ]]
 FAKE
 cat >"$bin/cloud-init" <<'FAKE'
 #!/usr/bin/env bash
@@ -154,6 +242,15 @@ printf 'export PATH="%s:\$PATH"\\n' "$brewbin"
 FAKE
 chmod +x "$brewbin/brew" "$brewbin/k3d" "$brewbin/kubectl" "$bin/docker" "$bin/curl"
 chmod +x "$tree/bootstrap" "$tree/script/verify" "$tree/script/test-install" "$bin/sudo" "$bin/cloud-init"
+chmod +x "$bin/getent" "$bin/systemctl"
+
+# The fake sudo's -i is faithful where it matters: the login shell expands a `$` that
+# reaches it, in an environment without the caller's SUBSTRATE_* settings.
+# shellcheck disable=SC2016 # the `$` is for the fake login shell to expand
+probe="$(FAKE_LOG=/dev/null SUBSTRATE_NETWORK=k3d-lan "$bin/sudo" -n -u me -i bash -c 'printf "<%s>" "$SUBSTRATE_NETWORK"')"
+[[ "$probe" == '<>' ]] || fail "fake sudo -i must expand \$ in the login shell, after the reset: got $probe"
+probe="$(FAKE_LOG=/dev/null "$bin/sudo" -n -u me -i bash -c "printf '<%s>' a\\ b && printf %s '' x")"
+[[ "$probe" == '<a b>x' ]] || fail "fake sudo -i must keep a \$-free command intact: got $probe"
 
 marker="$tmp/marker"
 touch "$marker"
@@ -166,6 +263,9 @@ export XDG_CONFIG_HOME="$tmp/xdg"
 export BREW_PREFIX="$tmp/brew"
 # The suite never probes the host's dpkg locks: free unless a lock test says otherwise.
 export TEST_INSTALL_LOCKS_HELD_CMD=false
+# Nor reads the host's cgroup: an ordinary session unless a case says otherwise.
+printf '0::/user.slice/user-1000.slice/session-1.scope\n' >"$tmp/cgroup"
+export TEST_INSTALL_CGROUP_FILE="$tmp/cgroup"
 export TEST_INSTALL_ROUTES_CMD="printf '10.0.0.0/24 dev eth0\n'"
 
 # run_case [ENV=VALUE...] -- [ARGS...]: run the copy; output in $out, status in $rc, log in $LOG.
@@ -215,6 +315,16 @@ grep -q '^verify --target linux subnet=172.30.0.0/16$' "$LOG" || fail "verify ar
 grep -q '^cloud-init status --wait$' "$LOG" || fail "cloud-init status --wait not called"
 [[ "$(grep -n '' "$LOG" | grep -E ':(cloud-init|bootstrap) ' | head -1)" == *cloud-init* ]] || fail "cloud-init must precede bootstrap"
 ! grep -q 'overridden' <<<"$out" || fail "no note expected without a clash"
+! grep -q '^sudo .* -i .*\$' "$LOG" || fail "a \$ reached sudo -i: $(grep '^sudo .* -i ' "$LOG")"
+! grep -q 'cloud-init.s final stage' <<<"$out" || fail "an ordinary session is not cloud-init's final stage: $out"
+# The periodic apt jobs are stopped, each unit on its own, after the sudo check and
+# before bootstrap.
+for unit in apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service; do
+  grep -qx "sudo -n systemctl stop $unit" "$LOG" || fail "$unit not stopped through sudo -n: $(cat "$LOG")"
+  grep -qx "systemctl stop $unit" "$LOG" || fail "systemctl stop $unit not run"
+done
+[[ "$(grep -nE '^(sudo -n true|sudo -n systemctl|bootstrap )' "$LOG" | cut -d: -f2- | cut -c1-14 | uniq | paste -sd, -)" == 'sudo -n true,sudo -n system,bootstrap appl' ]] ||
+  fail "order must be sudo check, stop apt jobs, bootstrap: $(cat "$LOG")"
 
 # Failures.
 run_case FAKE_BOOTSTRAP1=1 --
@@ -244,6 +354,13 @@ grep -qx 'docker rm -f test-install-web' "$LOG" || fail "container not removed"
 [[ "$(last_line)" == 'setup-dev-test-install: PASS' ]] || fail "smoke pass last line: $(last_line)"
 # Smoke runs after verify.
 [[ "$(grep -nE '^(verify|k3d cluster create)' "$LOG" | head -1)" == *verify* ]] || fail "smoke must follow verify"
+
+# A `$` that would reach sudo -i is refused, not handed to the login shell to expand.
+# shellcheck disable=SC2016 # the literal $ is the point
+run_case 'SUBSTRATE_NETWORK=net$x' --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (smoke)' ]] || fail "\$ through sudo -i: rc=$rc $(last_line)"
+grep -q 'refusing to pass a \$ through sudo -i' <<<"$out" || fail "refusal reason missing: $out"
+! grep -q '^k3d' "$LOG" || fail "nothing may run after the refusal"
 
 # The skip hook stays (tests only).
 run_case TEST_INSTALL_SKIP_SMOKE=1 --
@@ -325,6 +442,35 @@ run_case TEST_INSTALL_LOCKS_HELD_CMD=true TEST_INSTALL_LOCK_TIMEOUT=1 TEST_INSTA
 ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "stuck lock: rc=$rc $(last_line)"
 grep -q 'apt locks still held after 1s' <<<"$out" || fail "lock reason line missing: $out"
 ((($(bootstrap_count)) == 0)) || fail "bootstrap must not run while locks are held"
+
+# The periodic apt jobs and the lock wait: stopping comes first; a unit that will not stop
+# is a note, never a failure.
+# shellcheck disable=SC2016 # the probe expands $FAKE_LOG itself
+run_case 'TEST_INSTALL_LOCKS_HELD_CMD=echo lock-probe >>"$FAKE_LOG"; false' FAKE_SYSTEMCTL_FAIL=apt-daily.timer --
+((rc == 0)) || fail "a unit that will not stop must not fail the run: rc=$rc $out"
+grep -qx 'note: could not stop apt-daily.timer; continuing' <<<"$out" || fail "stop note missing: $out"
+grep -qx 'systemctl stop unattended-upgrades.service' "$LOG" || fail "the other units must still be stopped"
+[[ "$(grep -nE '^(systemctl stop unattended|lock-probe)' "$LOG" | head -1)" == *systemctl* ]] ||
+  fail "the apt jobs must be stopped before the lock wait: $(cat "$LOG")"
+
+# Inside cloud-init's final stage: no wait for cloud-init (it would wait for itself), a
+# note instead; the apt jobs are still stopped and the run still passes.
+printf '0::/system.slice/cloud-final.service\n' >"$tmp/cgroup-final"
+run_case TEST_INSTALL_CGROUP_FILE="$tmp/cgroup-final" FAKE_CLOUDINIT_SLEEP=5 TEST_INSTALL_CLOUDINIT_TIMEOUT=1 --
+((rc == 0)) || fail "inside cloud-final: rc=$rc $out"
+grep -qx "note: running inside cloud-init's final stage; not waiting for cloud-init" <<<"$out" || fail "cloud-final note missing: $out"
+! grep -q '^cloud-init' "$LOG" || fail "cloud-init must not be waited for inside its final stage"
+grep -qx 'sudo -n systemctl stop apt-daily.timer' "$LOG" || fail "apt jobs must be stopped inside cloud-final too"
+
+# HOME must be the passwd home that sudo -i will use; anything else, or no passwd entry,
+# fails before bootstrap.
+run_case FAKE_PASSWD_HOME=/elsewhere --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "HOME mismatch: rc=$rc $(last_line)"
+grep -qx "HOME is $HOME, expected /elsewhere" <<<"$out" || fail "HOME reason missing: $out"
+((($(bootstrap_count)) == 0)) || fail "bootstrap must not run with the wrong HOME"
+run_case FAKE_GETENT_FAIL=1 --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "no passwd entry: rc=$rc $(last_line)"
+grep -q 'cannot read the passwd entry' <<<"$out" || fail "passwd reason missing: $out"
 
 # Fail closed: no passwordless sudo, no route listing, no free /16, cloud-init stuck, an
 # unexpected death.

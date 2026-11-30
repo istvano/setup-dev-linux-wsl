@@ -320,13 +320,15 @@ for i in "${!R_ID[@]}"; do
 done
 
 # 3. Update and install only when something changed or is missing.
+# DPkg::Lock::Timeout: when another apt (apt-daily, unattended-upgrades) holds the lock,
+# wait for it up to 600 s instead of failing at once.
 packages=()
 while IFS= read -r pkg; do packages+=("$pkg"); done < <(missing_packages)
 if ((changed || ${#packages[@]} > 0)); then
-  sudo apt-get update
+  sudo apt-get -o DPkg::Lock::Timeout=600 update
 fi
 if ((${#packages[@]} > 0)); then
-  sudo apt-get install -y --no-install-recommends "${packages[@]}"
+  sudo apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends "${packages[@]}"
 else
   log "Vendor packages already installed."
 fi

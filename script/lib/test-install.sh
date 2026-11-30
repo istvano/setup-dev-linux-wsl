@@ -60,15 +60,41 @@ apt_locks_held() {
   apt_processes_running
 }
 
+# The command line of an unattended-upgrades run. Matched with `pgrep -f`, not by process
+# name: the name is truncated to 15 characters (`unattended-upgr`), which the permanent
+# `unattended-upgrade-shutdown` also carries, so a name match would never read as free.
+UNATTENDED_UPGRADE_PATTERN='/usr/bin/unattended-upgrade( |$)'
+
 # apt_processes_running: 0 when apt, apt-get, dpkg or unattended-upgrades is running.
 apt_processes_running() {
   local name
-  for name in apt apt-get dpkg unattended-upgr; do
+  for name in apt apt-get dpkg; do
     if pgrep -x "$name" >/dev/null 2>&1; then
       return 0
     fi
   done
-  return 1
+  pgrep -f "$UNATTENDED_UPGRADE_PATTERN" >/dev/null 2>&1
+}
+
+# in_cloud_final_stage: 0 when this process runs inside cloud-init's final stage
+# (cloud-final.service names its cgroup). There, `cloud-init status --wait` would wait for
+# the very stage that is running it. TEST_INSTALL_CGROUP_FILE replaces /proc/self/cgroup
+# in tests.
+in_cloud_final_stage() {
+  grep -q 'cloud-final\.service' "${TEST_INSTALL_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null
+}
+
+# stop_periodic_apt: stop the timers and service that run apt on their own, so none takes
+# the apt lock in the middle of bootstrap. Only in the throwaway machine (the caller is
+# marker-guarded). A unit that is missing or will not stop is a note, not a failure: the
+# lock wait and apt's own lock timeout still apply.
+stop_periodic_apt() {
+  local unit
+  for unit in apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service; do
+    if ! sudo -n systemctl stop "$unit" >/dev/null 2>&1; then
+      printf 'note: could not stop %s; continuing\n' "$unit"
+    fi
+  done
 }
 
 # wait_for_apt_locks: poll every TEST_INSTALL_LOCK_INTERVAL (5) seconds until no lock is
@@ -180,4 +206,33 @@ smoke_run() {
     return 1
   }
   smoke_web_pending=0
+}
+
+# smoke_main WANT_K3D [NETWORK REGISTRY REGISTRY_PORT]: the smoke step's entry point in the
+# new login shell. sudo -i hands its command to the login shell with every character but
+# letters, digits, _ - and $ backslash-escaped, so a `$` there would be expanded by that
+# shell, in an environment sudo reset; the caller therefore passes values as literal
+# arguments and nothing here is read from a variable the caller set. A non-empty NETWORK,
+# REGISTRY or REGISTRY_PORT is the caller's SUBSTRATE_* override and wins over
+# substrate.env, as the environment does for docker-substrate. Homebrew is activated here
+# (k3d and kubectl live under its prefix; verify does the same), and the names come from
+# docker-substrate itself, sourced for its load_settings, so the two cannot drift.
+# Sourcing turns on -e/-u; smoke_run handles its own failures.
+smoke_main() {
+  local want_k3d="$1" name
+  local -a names=(SUBSTRATE_NETWORK SUBSTRATE_REGISTRY SUBSTRATE_REGISTRY_PORT)
+  local -a values=("${2:-}" "${3:-}" "${4:-}")
+  local i
+  for i in "${!names[@]}"; do
+    name="${names[$i]}"
+    if [[ -n "${values[$i]}" ]]; then
+      export "$name=${values[$i]}"
+    fi
+  done
+  # shellcheck source=script/docker-substrate
+  source "$(dirname "${BASH_SOURCE[0]}")/../docker-substrate"
+  set +eu
+  activate_homebrew || true
+  load_settings
+  smoke_run "$NETWORK" "k3d-$REGISTRY:$REGISTRY_PORT" "$want_k3d"
 }
