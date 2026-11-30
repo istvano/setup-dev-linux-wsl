@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+# Report what an update would change and which pins have gone stale, without changing
+# anything (ADR-022). Run as the operator, never as root; needs the network.
+#
+# Usage: script/update-report [--target wsl|linux]   (target: detected)
+#
+# Sections, in order:
+#   Declared but not installed   Homebrew bundle, apt base list, vendor apt repositories
+#   Waiting to upgrade           declared formulae, declared apt packages, mise runtimes
+#   Pinned tools                 homebrew/brew.lock against Homebrew's latest release
+#   MCP catalogue                mcp/catalogue.json pins against npm and PyPI, and its
+#                                divergence from setup-dev-mac's copy
+#   CI toolchain                 versions pinned in .github/workflows against their
+#                                latest GitHub releases
+#
+# Profiles and shell come from the chezmoi data that ./bootstrap recorded, the way
+# script/verify reads them. A source that cannot be reached prints
+# `not checked: <what> (<why>)`; a stale pin prints a warning with the bump instruction.
+# The exit status is 0 unless the script itself fails: this is a report, not a gate.
+#
+# Set GITHUB_TOKEN to lift GitHub's unauthenticated limit (60 requests an hour); it is
+# sent to api.github.com only.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+# shellcheck source=script/lib/update-report.sh
+source "$ROOT/script/lib/update-report.sh"
+
+target=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --target)
+      require_value "$1" "${2:-}"
+      target="$2"
+      shift 2
+      ;;
+    *) die "Usage: script/update-report [--target wsl|linux]" ;;
+  esac
+done
+require_not_root
+[[ -n "$target" ]] || target="$(detect_target)"
+[[ "$target" == wsl || "$target" == linux ]] || die "Unknown --target: $target"
+for tool in curl jq; do
+  command_exists "$tool" || die "$tool is required."
+done
+
+# Everything below is read-only; keep Homebrew from refreshing its own index as a side
+# effect of `brew outdated`.
+export HOMEBREW_NO_AUTO_UPDATE=1
+activate_homebrew || true
+
+# Nothing can be compared until the recorded selection exists: the same guidance
+# script/verify gives, and before any network call.
+config="$(chezmoi_config_path)"
+[[ -f "$config" ]] || die "chezmoi is not initialised ($config is missing); run ./bootstrap apply first."
+profiles="$(chezmoi_data '.profiles | join ","')" ||
+  die "Cannot read [data] profiles from $config; run ./bootstrap apply to regenerate it."
+shell_choice="$(chezmoi_data '.shell')" ||
+  die "Cannot read [data] shell from $config; run ./bootstrap apply to regenerate it."
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/update-report.XXXXXX")"
+trap 'rm -r -- "$tmp"' EXIT
+brewfile="$tmp/Brewfile"
+"$ROOT/script/render-brewfile" --profiles "$profiles" --shell "$shell_choice" --output "$brewfile" >/dev/null
+
+catalogue="${MCP_CATALOGUE:-$ROOT/mcp/catalogue.json}"
+mac_catalogue_url='https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/managed-settings.json'
+github_api='https://api.github.com'
+
+# --- helpers ------------------------------------------------------------------------
+
+not_checked() { printf 'not checked: %s (%s)\n' "$1" "$2"; }
+
+indent() { sed 's/^/    /'; }
+
+# report_check LABEL COMMAND...: success on exit 0; otherwise a warning and the output.
+report_check() {
+  local label="$1" result
+  shift
+  if result="$("$@" 2>&1)"; then
+    success "$label"
+  else
+    warn "$label: not satisfied"
+    [[ -z "$result" ]] || printf '%s\n' "$result" | indent
+  fi
+}
+
+github_blocked=0
+fetch_why=""
+rate_limit_why='GitHub API rate limit; set GITHUB_TOKEN'
+[[ -z "${GITHUB_TOKEN:-}" ]] || rate_limit_why='GitHub API rate limit; GITHUB_TOKEN is set but its quota is spent'
+
+# fetch URL [github]: the body lands in $tmp/body. Returns 1 with the reason in
+# $fetch_why when the answer is not a usable 200. The rate limit is its own reason: a
+# 403 whose x-ratelimit-remaining is 0 means "unknown", never "no release".
+fetch() {
+  local url="$1" github="${2:-0}" code
+  local args=(curl -sS --max-time 20 -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}')
+  : >"$tmp/headers"
+  : >"$tmp/body"
+  if ((github)); then
+    if ((github_blocked)); then
+      fetch_why="$rate_limit_why"
+      return 1
+    fi
+    args+=(-H 'Accept: application/vnd.github+json')
+    [[ -z "${GITHUB_TOKEN:-}" ]] || args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  fi
+  if ! code="$("${args[@]}" "$url" 2>"$tmp/curl-err")"; then
+    fetch_why="$(head -n 1 "$tmp/curl-err")"
+    fetch_why="${fetch_why#curl: }"
+    [[ -n "$fetch_why" ]] || fetch_why='network error'
+    return 1
+  fi
+  case "$code" in
+    200) return 0 ;;
+    403 | 429)
+      if grep -qiE '^x-ratelimit-remaining:[[:space:]]*0[[:space:]]*$' "$tmp/headers"; then
+        github_blocked=1
+        fetch_why="$rate_limit_why"
+        return 1
+      fi
+      ;;
+    *) ;;
+  esac
+  fetch_why="HTTP $code"
+  return 1
+}
+
+# compare_pin NAME PINNED LATEST BUMP: warn with BUMP when LATEST is newer than PINNED.
+compare_pin() {
+  local name="$1" pinned="$2" latest="$3" bump="$4"
+  if version_newer "$pinned" "$latest"; then
+    warn "$name $pinned is pinned; $latest is available."
+    log "$bump"
+  else
+    success "$name $pinned is current."
+  fi
+}
+
+# check_latest WHAT PINNED LATEST BUMP: validate LATEST, then compare.
+check_latest() {
+  local what="$1" pinned="$2" latest="$3" bump="$4"
+  if [[ -z "$latest" ]]; then
+    not_checked "$what" 'the source named no release'
+  elif [[ "$latest" == *-* ]]; then
+    not_checked "$what" "latest is a prerelease: $latest"
+  else
+    compare_pin "$what" "$pinned" "$latest" "$bump"
+  fi
+}
+
+# github_latest REPO: leave the latest release tag in $release_tag; returns 1 when it
+# could not be read, with the reason in $fetch_why. Not a command substitution: fetch
+# records the rate limit in a variable that a subshell would lose.
+release_tag=""
+github_latest() {
+  release_tag=""
+  fetch "$github_api/repos/$1/releases/latest" 1 || return 1
+  release_tag="$(jq -r '.tag_name // empty' "$tmp/body")"
+}
+
+# declared_apt: the apt package names this machine's selection declares.
+declared_apt() {
+  local line pkg profile row_target packages extra
+  local base_list="${APT_BASE_LIST:-$ROOT/apt/base.list}"
+  local vendor_list="${APT_VENDOR_LIST:-$ROOT/apt/vendor.list}"
+  local pkgs=()
+  if [[ -f "$base_list" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%%#*}"
+      IFS=$' \t' read -r pkg _ <<<"$line"
+      if [[ -n "$pkg" ]]; then
+        printf '%s\n' "$pkg"
+      fi
+    done <"$base_list"
+  fi
+  if [[ -f "$vendor_list" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%%#*}"
+      [[ -n "${line//[[:space:]]/}" ]] || continue
+      IFS=$' \t' read -r _ profile row_target _ _ _ _ _ packages extra <<<"$line"
+      [[ -n "$packages" && -z "$extra" ]] || continue
+      [[ ",$profiles," == *",$profile,"* ]] || continue
+      [[ "$row_target" == both || "$row_target" == "$target" ]] || continue
+      IFS=, read -r -a pkgs <<<"$packages"
+      printf '%s\n' "${pkgs[@]}"
+    done <"$vendor_list"
+  fi
+}
+
+# --- 1. Declared but not installed ----------------------------------------------------
+echo '== Declared but not installed =='
+if command_exists brew; then
+  # --no-upgrade so this answers "is it installed", not "is it current"; outdated
+  # packages are the next section's business.
+  report_check 'Homebrew packages (rendered Brewfile)' \
+    brew bundle check --no-upgrade --verbose --file="$brewfile"
+else
+  not_checked 'Homebrew packages' 'brew is not on PATH; run ./bootstrap apply'
+fi
+report_check 'apt base packages' "$ROOT/script/apt-base" --check
+report_check "vendor apt repositories and packages ($profiles)" \
+  "$ROOT/script/apt-vendor" --profiles "$profiles" --target "$target" --check
+
+# --- 2. Waiting to upgrade ------------------------------------------------------------
+echo
+echo '== Waiting to upgrade =='
+waiting=0
+
+if command_exists brew; then
+  declare -A declared_formulae=()
+  while IFS= read -r name; do
+    [[ -z "$name" ]] || declared_formulae["${name##*/}"]=1
+  done < <(sed -nE 's/^[[:space:]]*brew[[:space:]]+"([^"]+)".*/\1/p' "$brewfile")
+  if outdated="$(brew outdated --formula --json=v2 2>"$tmp/brew-err")"; then
+    while IFS=$'\t' read -r name installed current; do
+      [[ -n "$name" ]] || continue
+      [[ -n "${declared_formulae["${name##*/}"]:-}" ]] || continue
+      printf '  formula  %s: %s -> %s\n' "$name" "$installed" "$current"
+      waiting=$((waiting + 1))
+    done < <(jq -r '.formulae[] | [.name, (.installed_versions | join(", ")), .current_version] | @tsv' <<<"$outdated")
+  else
+    not_checked 'Homebrew outdated formulae' "$(head -n 1 "$tmp/brew-err")"
+  fi
+else
+  not_checked 'Homebrew outdated formulae' 'brew is not on PATH'
+fi
+
+if command_exists apt; then
+  declare -A declared_packages=()
+  while IFS= read -r name; do
+    [[ -z "$name" ]] || declared_packages["$name"]=1
+  done < <(declared_apt)
+  apt_re='^([^/]+)/[^ ]+ ([^ ]+) [^ ]+ \[upgradable from: ([^]]+)\]'
+  if upgradable="$(LC_ALL=C apt list --upgradable 2>/dev/null)"; then
+    while IFS= read -r line; do
+      if [[ "$line" =~ $apt_re ]]; then
+        [[ -n "${declared_packages["${BASH_REMATCH[1]}"]:-}" ]] || continue
+        printf '  apt      %s: %s -> %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[2]}"
+        waiting=$((waiting + 1))
+      fi
+    done <<<"$upgradable"
+  else
+    not_checked 'apt upgradable packages' 'apt list failed'
+  fi
+else
+  not_checked 'apt upgradable packages' 'apt is not on PATH'
+fi
+
+if command_exists mise; then
+  if mise_out="$(mise outdated 2>&1)"; then
+    if [[ -n "${mise_out//[[:space:]]/}" && "$mise_out" != *'up to date'* ]]; then
+      printf '%s\n' "$mise_out" | indent
+      waiting=$((waiting + 1))
+    fi
+  else
+    not_checked 'mise outdated runtimes' "$(head -n 1 <<<"$mise_out")"
+  fi
+else
+  not_checked 'mise outdated runtimes' 'mise is not on PATH'
+fi
+
+if ((waiting == 0)); then
+  success 'Nothing declared is waiting to upgrade.'
+else
+  log "$waiting item(s) waiting. Upgrade deliberately; this report changed nothing."
+fi
+log 'note: the apt and Homebrew listings are only as fresh as the last apt update and the last Homebrew auto-update; this report refreshes neither.'
+
+# --- 3. Pinned tools ------------------------------------------------------------------
+echo
+echo '== Pinned tools =='
+brew_lock="$ROOT/homebrew/brew.lock"
+if [[ ! -f "$brew_lock" ]]; then
+  not_checked 'Homebrew release' 'homebrew/brew.lock is missing'
+else
+  lock_tag="$(sed -n 's/^tag=//p' "$brew_lock")"
+  lock_commit="$(sed -n 's/^commit=//p' "$brew_lock")"
+  if github_latest Homebrew/brew; then
+    latest="$release_tag"
+    if [[ -z "$latest" ]]; then
+      not_checked 'Homebrew release' 'GitHub named no release'
+    elif [[ "$latest" == *-* ]]; then
+      not_checked 'Homebrew release' "latest is a prerelease: $latest"
+    elif version_newer "$lock_tag" "$latest"; then
+      warn "Homebrew $lock_tag (commit $lock_commit) is pinned in homebrew/brew.lock; $latest is available."
+      log 'Bump the tag AND the commit together in homebrew/brew.lock, then re-run script/install-homebrew.'
+    else
+      success "Homebrew $lock_tag is current (homebrew/brew.lock)."
+    fi
+  else
+    not_checked 'Homebrew release' "$fetch_why"
+  fi
+fi
+
+# --- 4. MCP catalogue -----------------------------------------------------------------
+echo
+echo '== MCP catalogue =='
+while IFS=$'\t' read -r registry package pinned; do
+  case "$registry" in
+    npm) url="https://registry.npmjs.org/${package//\//%2F}" filter='.["dist-tags"].latest // empty' ;;
+    pypi) url="https://pypi.org/pypi/$package/json" filter='.info.version // empty' ;;
+    *) continue ;; # a resolver this report does not know is not a failure
+  esac
+  if [[ -z "$pinned" ]]; then
+    not_checked "$package" 'no version is pinned'
+  elif fetch "$url"; then
+    check_latest "$package" "$pinned" "$(jq -r "$filter" "$tmp/body")" \
+      "Bump $package in mcp/catalogue.json (and keep setup-dev-mac's catalogue in step)."
+  else
+    not_checked "$package" "$fetch_why"
+  fi
+done < <(catalogue_pins "$catalogue")
+
+if fetch "$mac_catalogue_url"; then
+  if jq -e '.allowedMcpServers | type == "array"' "$tmp/body" >/dev/null 2>&1; then
+    divergence="$(mac_divergence "$catalogue" "$tmp/body")"
+    if [[ -z "$divergence" ]]; then
+      success "MCP catalogue matches setup-dev-mac's managed-settings.json."
+    else
+      warn "MCP catalogue differs from setup-dev-mac's managed-settings.json:"
+      printf '%s\n' "$divergence" | indent
+      log "Reconcile mcp/catalogue.json with the Mac copy (or the Mac with this one); each repository keeps its own."
+    fi
+  else
+    not_checked 'Mac MCP catalogue' 'the file has no allowedMcpServers list'
+  fi
+else
+  not_checked 'Mac MCP catalogue' "$fetch_why"
+fi
+
+# --- 5. CI toolchain ------------------------------------------------------------------
+echo
+echo '== CI toolchain =='
+while IFS=$'\t' read -r kind name pinned; do
+  case "$kind" in
+    go) bump="Bump the @version of $name in the go install line under .github/workflows/." ;;
+    release) bump="Bump the pinned release of $name (CHEZMOI_VERSION) under .github/workflows/." ;;
+    action) bump="Bump $name's commit SHA and its '# vX' comment together under .github/workflows/." ;;
+    *) continue ;;
+  esac
+  if [[ ! "$name" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$ ]]; then
+    not_checked "$name" 'not a GitHub repository'
+  elif github_latest "$name"; then
+    check_latest "$name" "$pinned" "$release_tag" "$bump"
+  else
+    not_checked "$name" "$fetch_why"
+  fi
+done < <(workflow_pins "$ROOT/.github/workflows")

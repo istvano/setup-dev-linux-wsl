@@ -76,11 +76,18 @@ workflow_pins() {
   } | awk '!seen[$0]++'
 }
 
-# version_newer A B: succeeds when B is a newer version than A. Numeric
-# dot-compare; a leading "v" is ignored.
+# version_newer A B: succeeds when B is a newer version than A. Numeric dot-compare;
+# a leading "v" is ignored. A "-suffix" (1.2.3-rc1) marks a prerelease: it is not newer
+# than its own base, and the base is newer than it.
 version_newer() {
   local a="${1#v}" b="${2#v}" top
+  local a_base="${a%%-*}" b_base="${b%%-*}"
   [[ "$a" != "$b" ]] || return 1
-  top="$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n 1)"
-  [[ "$top" == "$b" ]]
+  if [[ "$a_base" == "$b_base" ]]; then
+    # Same base: only a prerelease -> final release counts as newer.
+    [[ "$a" == *-* && "$b" != *-* ]]
+    return
+  fi
+  top="$(printf '%s\n%s\n' "$a_base" "$b_base" | sort -V | tail -n 1)"
+  [[ "$top" == "$b_base" ]]
 }
