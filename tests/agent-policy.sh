@@ -216,9 +216,9 @@ sys.exit(0 if toml == {"mcp_servers": expected} and list(toml["mcp_servers"]) ==
 PY
 refute_match '^[[:space:]]*(identity[[:space:]]*=[[:space:]]*\{[[:space:]]*)?command[[:space:]]*=[[:space:]]*"' "$CODEX_FILE"
 # The first install says what it does to existing servers (Claude and Codex lines).
-[[ "$OUT" == *'Claude Code now runs only the catalogue'"'"'s MCP servers; others (plugin and URL servers included) are refused. See docs/OPERATIONS.md, "Agent policy".'* ]] ||
+[[ "$OUT" == *'Claude Code now runs only the catalogue'"'"'s MCP servers; others, plugin servers and any URL not in the catalogue included, are refused. See docs/OPERATIONS.md, "Agent policy".'* ]] ||
   fail "a Claude install must log the effect on existing servers: $OUT"
-[[ "$OUT" == *'Codex now enables only MCP servers whose table name and executable and args match the catalogue'* ]] ||
+[[ "$OUT" == *'Codex now enables only MCP servers whose table name and identity (executable and args, or URL) match the catalogue'* ]] ||
   fail "a Codex install must log the table-name rule: $OUT"
 # Installed through sudo install -m 0644, into directories it created.
 grep -qx "sudo install -d -m 0755 $CLAUDE_DIR" "$LOG" || fail "the Claude directory was not created: $(cat "$LOG")"

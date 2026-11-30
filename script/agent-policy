@@ -318,8 +318,8 @@ for target in "${targets[@]}"; do
   sudo install -m 0644 "$source_file" "$target"
   log "Wrote $target"
   if [[ "$target" == "$CLAUDE_FILE" ]]; then
-    log "Claude Code now runs only the catalogue's MCP servers; others (plugin and URL servers included) are refused. See docs/OPERATIONS.md, \"Agent policy\"."
+    log "Claude Code now runs only the catalogue's MCP servers; others, plugin servers and any URL not in the catalogue included, are refused. See docs/OPERATIONS.md, \"Agent policy\"."
   else
-    log "Codex now enables only MCP servers whose table name and executable and args match the catalogue; others are disabled. See docs/OPERATIONS.md, \"Agent policy\"."
+    log "Codex now enables only MCP servers whose table name and identity (executable and args, or URL) match the catalogue; others are disabled. See docs/OPERATIONS.md, \"Agent policy\"."
   fi
 done
