@@ -40,19 +40,11 @@ require_not_root
 
 DEFAULT_SUBNET=172.30.0.0/16
 
-# The Hyper-V Default Switch re-picks its subnet at each host boot and can land inside the
-# substrate's default; docker-substrate refuses that, rightly. Choose a free /16 instead.
-routes="$(bash -c "${TEST_INSTALL_ROUTES_CMD:-ip -4 route}" 2>/dev/null)" || routes=""
-subnet="$(substrate_subnet_choice "$routes" "$DEFAULT_SUBNET")" ||
-  die "No free /16 in 172.16.0.0/12 for the substrate network; routes:
-$routes"
-if [[ "$subnet" != "$DEFAULT_SUBNET" ]]; then
-  printf 'note: substrate subnet overridden to %s (Default Switch uses %s this boot)\n' \
-    "$subnet" "$(routes_overlapping "$routes" "$DEFAULT_SUBNET" | head -n 1)"
-fi
-export SUBSTRATE_NETWORK_SUBNET="$subnet"
-
+# result STEP: print the result line and exit. Every path past the guards ends here; the
+# EXIT trap below covers an unexpected error that never reached it.
+result_printed=0
 result() {
+  result_printed=1
   if [[ "$1" == PASS ]]; then
     printf 'setup-dev-test-install: PASS\n'
     exit 0
@@ -60,17 +52,55 @@ result() {
   printf 'setup-dev-test-install: FAIL (%s)\n' "$1"
   exit 1
 }
+fail_step() {
+  printf '%s\n' "$2" >&2
+  result "$1"
+}
+# shellcheck disable=SC2329 # run by the EXIT trap
+on_exit() {
+  local status=$?
+  if ((!result_printed)); then
+    printf 'setup-dev-test-install: FAIL (internal)\n'
+    ((status != 0)) || status=1
+    exit "$status"
+  fi
+}
+trap on_exit EXIT
+
+# The Hyper-V Default Switch re-picks its subnet at each host boot and can land inside the
+# substrate's default; docker-substrate refuses that, rightly. Choose a free /16 instead.
+# Without the route listing nothing can be checked, so that is a failure, not the default.
+routes="$(bash -c "${TEST_INSTALL_ROUTES_CMD:-ip -4 route}" 2>/dev/null)" ||
+  fail_step bootstrap "cannot list IPv4 routes (ip -4 route failed); cannot choose a substrate subnet."
+subnet="$(substrate_subnet_choice "$routes" "$DEFAULT_SUBNET")" ||
+  fail_step bootstrap "no free /16 in 172.16.0.0/12 for the substrate network; routes:
+$routes"
+if [[ "$subnet" != "$DEFAULT_SUBNET" ]]; then
+  printf 'note: substrate subnet overridden to %s (Default Switch uses %s this boot)\n' \
+    "$subnet" "$(routes_overlapping "$routes" "$DEFAULT_SUBNET" | head -n 1)"
+fi
+export SUBSTRATE_NETWORK_SUBNET="$subnet"
 
 bootstrap_args=(apply --target linux --non-interactive
   --git-name "setup-dev test" --git-email "test-install@example.invalid")
 [[ -z "$profiles" ]] || bootstrap_args+=(--profiles "$profiles")
 
 # cloud-init runs apt and starts services at first boot; bootstrap racing it deadlocks on
-# the apt lock and on service starts. Wait for it where it exists.
+# the apt lock and on service starts. Wait for it where it exists, for a bounded time.
 if command -v cloud-init >/dev/null 2>&1; then
-  cloud-init status --wait >/dev/null || printf 'cloud-init reported a problem; continuing.\n' >&2
+  ci_timeout="${TEST_INSTALL_CLOUDINIT_TIMEOUT:-1800}"
+  ci_rc=0
+  timeout "$ci_timeout" cloud-init status --wait >/dev/null || ci_rc=$?
+  if ((ci_rc == 124)); then
+    fail_step bootstrap "cloud-init still running after ${ci_timeout}s"
+  elif ((ci_rc != 0)); then
+    printf 'cloud-init reported a problem; continuing.\n' >&2
+  fi
 fi
 
+# A failing sudo would read as "no lock held", so check it first.
+sudo -n true 2>/dev/null ||
+  fail_step bootstrap "passwordless sudo is required in the test machine"
 wait_for_apt_locks || result bootstrap
 
 cd "$ROOT"

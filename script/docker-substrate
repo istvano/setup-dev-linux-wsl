@@ -33,6 +33,8 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=script/lib/common.sh
 source "$ROOT/script/lib/common.sh"
+# shellcheck source=script/lib/routes.sh
+source "$ROOT/script/lib/routes.sh"
 
 # The shared network. The subnet is pinned so cluster nodes keep their addresses across
 # recreation; apply refuses one that overlaps a route this machine already has.
@@ -151,56 +153,15 @@ rerun() { printf './script/docker-substrate --profiles %s' "$PROFILES"; }
 docker_cmd() { docker_group_run "$DOCKER" "$@"; }
 k3d_cmd() { docker_group_run "$K3D" "$@"; }
 
-# --- IPv4 arithmetic, for the route-clash scan --------------------------------------
-
-# ipv4_int ADDRESS: print the address as an integer; 1 when it is not dotted-quad IPv4.
-ipv4_int() {
-  local IFS=. o1 o2 o3 o4 octet
-  [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
-  read -r o1 o2 o3 o4 <<<"$1"
-  for octet in "$o1" "$o2" "$o3" "$o4"; do
-    ((10#$octet <= 255)) || return 1
-  done
-  printf '%d\n' $(((10#$o1 << 24) | (10#$o2 << 16) | (10#$o3 << 8) | 10#$o4))
-}
-
-# cidr_prefix CIDR: print the prefix length; a bare address is a /32.
-cidr_prefix() {
-  local prefix=32
-  [[ "$1" != */* ]] || prefix="${1#*/}"
-  [[ "$prefix" =~ ^[0-9]{1,2}$ ]] || return 1
-  ((10#$prefix <= 32)) || return 1
-  printf '%d\n' $((10#$prefix))
-}
-
-# cidr_overlap A B: 0 when the two IPv4 ranges share an address, 1 when they do not,
-# 2 when either is not IPv4. They overlap exactly when they agree on the shorter prefix.
-cidr_overlap() {
-  local a b pa pb p mask
-  a="$(ipv4_int "${1%/*}")" || return 2
-  b="$(ipv4_int "${2%/*}")" || return 2
-  pa="$(cidr_prefix "$1")" || return 2
-  pb="$(cidr_prefix "$2")" || return 2
-  p=$((pa < pb ? pa : pb))
-  mask=$(((0xFFFFFFFF << (32 - p)) & 0xFFFFFFFF))
-  (((a & mask) == (b & mask)))
-}
+# --- Route-clash scan: arithmetic and parsing live in script/lib/routes.sh ---------
 
 # clashing_route ROUTES: print the first line of ROUTES (`ip -4 route show` output)
-# whose destination overlaps NETWORK_SUBNET. Default routes are skipped: 0.0.0.0/0
-# overlaps everything and Docker routes a bridge subnet more specifically anyway. Typed
-# routes (blackhole, unreachable, ...) count; a bare address is a /32.
+# whose destination overlaps NETWORK_SUBNET (parsing: route_dest in script/lib/routes.sh).
 clashing_route() {
   local line dest
-  local -a fields
   while IFS= read -r line; do
-    IFS=' ' read -r -a fields <<<"$line"
-    ((${#fields[@]} > 0)) || continue
-    dest="${fields[0]}"
-    case "$dest" in
-      blackhole | unreachable | prohibit | throw | unicast) dest="${fields[1]:-}" ;;
-    esac
-    [[ "$dest" != default ]] || continue
+    dest="$(route_dest "$line")"
+    [[ -n "$dest" ]] || continue
     if cidr_overlap "$NETWORK_SUBNET" "$dest"; then
       printf '%s\n' "$line"
       return 0

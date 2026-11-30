@@ -24,15 +24,25 @@ assert_match '^  test-install$' "$ROOT/script/test"
 source "$ROOT/script/lib/common.sh"
 # shellcheck source=script/lib/test-install.sh
 source "$LIB"
-cidr_overlaps 172.30.16.0/20 172.30.0.0/16 || fail "172.30.16.0/20 should overlap 172.30.0.0/16"
-cidr_overlaps 172.30.0.0/16 172.30.16.0/20 || fail "overlap should be symmetric"
-cidr_overlaps 172.0.0.0/8 172.31.0.0/16 || fail "a /8 should contain a /16"
-refute_command "172.29.0.0/16 must not overlap 172.30.0.0/16" cidr_overlaps 172.29.0.0/16 172.30.0.0/16
-refute_command "a malformed CIDR must not overlap" cidr_overlaps nonsense 172.30.0.0/16
+cidr_overlap 172.30.16.0/20 172.30.0.0/16 || fail "172.30.16.0/20 should overlap 172.30.0.0/16"
+cidr_overlap 172.30.0.0/16 172.30.16.0/20 || fail "overlap should be symmetric"
+cidr_overlap 172.0.0.0/8 172.31.0.0/16 || fail "a /8 should contain a /16"
+refute_command "172.29.0.0/16 must not overlap 172.30.0.0/16" cidr_overlap 172.29.0.0/16 172.30.0.0/16
+refute_command "a malformed CIDR must not overlap" cidr_overlap nonsense 172.30.0.0/16
 
 assert_eq() {
   [[ "$1" == "$2" ]] || fail "$3: expected '$2', got '$1'"
 }
+# Route forms docker-substrate understands: bare host route, typed routes (shared parser).
+assert_eq "$(route_cidrs $'default via 10.0.0.1 dev eth0\n172.30.1.5 dev eth0 scope link\nblackhole 172.29.0.0/16\nunreachable 172.28.0.0/16\nprohibit 172.27.0.0/16\nthrow 172.26.0.0/16\nunicast 172.25.0.0/16 dev x\n\n10.0.0.0/24 dev eth0' | paste -sd, -)" \
+  "172.30.1.5,172.29.0.0/16,172.28.0.0/16,172.27.0.0/16,172.26.0.0/16,172.25.0.0/16,10.0.0.0/24" "route_cidrs forms"
+assert_eq "$(substrate_subnet_choice '172.30.1.5 dev eth0 scope link' 172.30.0.0/16)" \
+  172.31.0.0/16 "a bare host route inside the default overrides it"
+assert_eq "$(substrate_subnet_choice 'blackhole 172.30.0.0/16' 172.30.0.0/16)" \
+  172.31.0.0/16 "a blackhole route overrides the default"
+assert_eq "$(substrate_subnet_choice $'unreachable 172.31.0.0/16\nprohibit 172.30.0.0/16\nthrow 172.29.4.0/24' 172.30.0.0/16)" \
+  172.28.0.0/16 "typed routes block candidates"
+
 assert_eq "$(substrate_subnet_choice $'default via 10.0.0.1 dev eth0\n10.0.0.0/24 dev eth0' 172.30.0.0/16)" \
   172.30.0.0/16 "no clash keeps the default"
 assert_eq "$(substrate_subnet_choice '172.30.16.0/20 dev eth0 proto kernel' 172.30.0.0/16)" \
@@ -44,6 +54,28 @@ assert_eq "$(substrate_subnet_choice $'172.31.0.0/16 dev a\n172.30.0.0/16 dev b\
 all="$(printf '172.%s.0.0/16 dev x\n' $(seq 16 31))"
 refute_command "no free /16 must fail" substrate_subnet_choice "$all" 172.30.0.0/16
 
+# apt_locks_held probes: fuser path (through sudo) and the process-check fallback. Fakes are
+# executables on a per-call PATH, set as a prefix assignment.
+fakebin="$(mktemp -d)"
+nofuser="$(mktemp -d)"
+lockfile="$fakebin/lock"
+touch "$lockfile"
+export TEST_INSTALL_LOCK_FILES="$lockfile"
+printf '#!/bin/sh\nshift\nexec "$@"\n' >"$fakebin/sudo"
+printf '#!/bin/sh\nexit 0\n' >"$fakebin/fuser"
+chmod +x "$fakebin/sudo" "$fakebin/fuser"
+PATH="$fakebin:$PATH" apt_locks_held || fail "fuser reporting a holder should read as held"
+printf '#!/bin/sh\nexit 1\n' >"$fakebin/fuser"
+if PATH="$fakebin:$PATH" apt_locks_held; then fail "fuser reporting no holder should read as free"; fi
+# shellcheck disable=SC2016 # the fake's $2 is for the fake to expand
+printf '#!/bin/sh\n[ "$2" = dpkg ]\n' >"$nofuser/pgrep"
+chmod +x "$nofuser/pgrep"
+PATH="$nofuser" apt_locks_held || fail "without fuser, a running dpkg should read as held"
+printf '#!/bin/sh\nexit 1\n' >"$nofuser/pgrep"
+if PATH="$nofuser" apt_locks_held; then fail "without fuser, no apt process should read as free"; fi
+unset TEST_INSTALL_LOCK_FILES
+rm -rf "$fakebin" "$nofuser"
+
 # --- The script, against fakes
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -52,6 +84,7 @@ bin="$tmp/bin"
 mkdir -p "$tree/script/lib" "$bin"
 cp "$SCRIPT" "$tree/script/test-install"
 cp "$LIB" "$tree/script/lib/test-install.sh"
+cp "$ROOT/script/lib/routes.sh" "$tree/script/lib/routes.sh"
 cp "$ROOT/script/lib/common.sh" "$tree/script/lib/common.sh"
 LOG="$tmp/fake.log"
 export FAKE_LOG="$LOG"
@@ -73,6 +106,8 @@ FAKE
 cat >"$bin/sudo" <<'FAKE'
 #!/usr/bin/env bash
 printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
+[[ -z "${FAKE_SUDO_FAIL:-}" ]] || exit 1
+[[ -z "${FAKE_SUDO_KILL:-}" ]] || kill -TERM $PPID
 while [[ "${1:-}" == -* ]]; do
   case "$1" in -u) shift 2 ;; *) shift ;; esac
 done
@@ -81,6 +116,7 @@ FAKE
 cat >"$bin/cloud-init" <<'FAKE'
 #!/usr/bin/env bash
 printf 'cloud-init %s\n' "$*" >>"$FAKE_LOG"
+[[ -z "${FAKE_CLOUDINIT_SLEEP:-}" ]] || exec sleep "$FAKE_CLOUDINIT_SLEEP"
 FAKE
 chmod +x "$tree/bootstrap" "$tree/script/verify" "$tree/script/test-install" "$bin/sudo" "$bin/cloud-init"
 
@@ -88,6 +124,8 @@ marker="$tmp/marker"
 touch "$marker"
 export TEST_INSTALL_MARKER="$marker"
 export TEST_INSTALL_SKIP_SMOKE=1
+# The suite never probes the host's dpkg locks: free unless a lock test says otherwise.
+export TEST_INSTALL_LOCKS_HELD_CMD=false
 export TEST_INSTALL_ROUTES_CMD="printf '10.0.0.0/24 dev eth0\n'"
 
 # run_case [ENV=VALUE...] -- [ARGS...]: run the copy; output in $out, status in $rc, log in $LOG.
@@ -171,6 +209,26 @@ run_case TEST_INSTALL_LOCKS_HELD_CMD=true TEST_INSTALL_LOCK_TIMEOUT=1 TEST_INSTA
 ((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "stuck lock: rc=$rc $(last_line)"
 grep -q 'apt locks still held after 1s' <<<"$out" || fail "lock reason line missing: $out"
 ((($(bootstrap_count)) == 0)) || fail "bootstrap must not run while locks are held"
+
+# Fail closed: no passwordless sudo, no route listing, no free /16, cloud-init stuck, an
+# unexpected death.
+run_case FAKE_SUDO_FAIL=1 --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "sudo failure: rc=$rc $(last_line)"
+grep -q 'passwordless sudo is required in the test machine' <<<"$out" || fail "sudo reason missing: $out"
+((($(bootstrap_count)) == 0)) || fail "bootstrap must not run without sudo"
+run_case TEST_INSTALL_ROUTES_CMD=false --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "routes failure: rc=$rc $(last_line)"
+grep -q 'cannot list IPv4 routes' <<<"$out" || fail "routes reason missing: $out"
+((($(bootstrap_count)) == 0)) || fail "bootstrap must not run without a route listing"
+run_case "TEST_INSTALL_ROUTES_CMD=printf '172.0.0.0/8 dev eth0\n'" --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "no free /16: rc=$rc $(last_line)"
+grep -q 'no free /16' <<<"$out" || fail "no-free-subnet reason missing: $out"
+run_case FAKE_CLOUDINIT_SLEEP=5 TEST_INSTALL_CLOUDINIT_TIMEOUT=1 --
+((rc == 1)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (bootstrap)' ]] || fail "cloud-init timeout: rc=$rc $(last_line)"
+grep -q 'cloud-init still running after 1s' <<<"$out" || fail "cloud-init reason missing: $out"
+((($(bootstrap_count)) == 0)) || fail "bootstrap must not run while cloud-init runs"
+run_case FAKE_SUDO_KILL=1 --
+((rc != 0)) && [[ "$(last_line)" == 'setup-dev-test-install: FAIL (internal)' ]] || fail "unexpected death: rc=$rc $(last_line)"
 
 # Subnet clash: the override reaches every step and the note is printed.
 run_case "TEST_INSTALL_ROUTES_CMD=printf '172.30.16.0/20 dev eth0\n'" --
