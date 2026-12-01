@@ -62,13 +62,143 @@ if out="$(LLM_RELAY_POWERSHELL="$(fake_ps refused)" bash "$RELAY" --check 2>&1)"
 fi
 grep -q 'Start the server in LM Studio' <<<"$out" || fail "refused output: $out"
 
-# serve: socat listens on loopback only and hands each connection to --pump.
-mkdir -p "$tmp/bin"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/socat-args"\n' "$tmp" >"$tmp/bin/socat"
-chmod +x "$tmp/bin/socat"
-PATH="$tmp/bin:$PATH" LLM_RELAY_POWERSHELL="$(fake_ps ok)" bash "$RELAY" 4321 >/dev/null
-grep -qx 'TCP-LISTEN:4321,bind=127.0.0.1,reuseaddr,fork' "$tmp/socat-args" || fail "socat listener: $(cat "$tmp/socat-args")"
-grep -q '^EXEC:.*llm-relay --pump 4321$' "$tmp/socat-args" || fail "socat EXEC: $(cat "$tmp/socat-args")"
+# serve. A fake docker prints each network's gateways from GW_BRIDGE and GW_K3D (an unset
+# variable is a missing network), or fails when DOCKER_FAIL is set. A fake socat appends
+# its argv to socat/<bind address>, records its pid, then sleeps; it exits at once, with
+# FAIL_STATUS (default 1), when its address is FAIL_ADDR.
+mkdir -p "$tmp/bin" "$tmp/nodocker"
+cat >"$tmp/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+[[ -z "${DOCKER_FAIL:-}" && "$1 $2 $4" == 'network inspect -f' ]] || exit 1
+case "$3" in
+  bridge) [[ -n "${GW_BRIDGE+x}" ]] && printf '%s\n' "$GW_BRIDGE" ;;
+  k3d-lan) [[ -n "${GW_K3D+x}" ]] && printf '%s\n' "$GW_K3D" ;;
+  *) exit 1 ;;
+esac
+EOF
+cat >"$tmp/bin/socat" <<'EOF'
+#!/usr/bin/env bash
+addr="${1#*bind=}"
+addr="${addr%%,*}"
+printf '%s\n' "$@" >>"$SOCAT_DIR/$addr"
+[[ "$addr" != "${FAIL_ADDR:-}" ]] || exit "${FAIL_STATUS:-1}"
+printf '%s\n' "$$" >"$SOCAT_DIR/$addr.pid"
+exec sleep 300
+EOF
+chmod +x "$tmp/bin/docker" "$tmp/bin/socat"
+# A PATH with no docker at all: the fake socat plus only the tools the relay needs.
+ln -s "$tmp/bin/socat" "$tmp/nodocker/socat"
+for tool in bash readlink dirname mkdir iconv base64 tr head grep cat sleep; do
+  ln -s "$(command -v "$tool")" "$tmp/nodocker/$tool"
+done
+export SOCAT_DIR="$tmp/socat"
+PS_OK="$(fake_ps ok)"
+
+relay_pid=
+# Never leave a relay or a fake socat behind, whatever fails.
+cleanup() {
+  local pidfile
+  [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
+  for pidfile in "$SOCAT_DIR"/*.pid; do
+    [[ -f "$pidfile" ]] && kill "$(cat "$pidfile")" 2>/dev/null || true
+  done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+# start_relay ENV...: runs `llm-relay 4321` in the background under ENV and waits until every
+# address it announced has a running fake socat. Job control gives the relay its own process
+# group with SIGINT at its default, as in a terminal; a plain `&` would start it ignoring SIGINT.
+start_relay() {
+  local tries=0 announced started
+  rm -rf "$SOCAT_DIR"
+  mkdir -p "$SOCAT_DIR"
+  set -m
+  env LLM_RELAY_POWERSHELL="$PS_OK" "$@" bash "$RELAY" 4321 >"$tmp/out" 2>&1 &
+  relay_pid=$!
+  set +m
+  while :; do
+    announced="$(grep -c '^Relaying ' "$tmp/out" || true)"
+    started="$(find "$SOCAT_DIR" -name '*.pid' | wc -l | tr -d ' ')"
+    if grep -q 'host\.k3d\.internal' "$tmp/out" && ((announced == started)); then
+      return 0
+    fi
+    kill -0 "$relay_pid" 2>/dev/null || return 0
+    ((++tries < 100)) || fail "relay did not start: $(cat "$tmp/out")"
+    sleep 0.1
+  done
+}
+
+# wait_relay: waits up to 10 s for the relay to exit and sets relay_status.
+wait_relay() {
+  local tries=0
+  while kill -0 "$relay_pid" 2>/dev/null; do
+    ((++tries < 100)) || fail "relay did not exit: $(cat "$tmp/out")"
+    sleep 0.1
+  done
+  relay_status=0
+  wait "$relay_pid" || relay_status=$?
+  relay_pid=
+}
+
+assert_no_socat() {
+  local pidfile
+  for pidfile in "$SOCAT_DIR"/*.pid; do
+    [[ -f "$pidfile" ]] || continue
+    ! kill -0 "$(cat "$pidfile")" 2>/dev/null || fail "socat still running: $pidfile"
+  done
+}
+
+# stop_relay: Ctrl+C, then the relay must be gone and so must every fake socat.
+stop_relay() {
+  kill -INT "$relay_pid"
+  wait_relay
+  assert_no_socat
+}
+
+# The addresses socat was started on, sorted, space-separated.
+bound() { find "$SOCAT_DIR" -type f ! -name '*.pid' -exec basename {} \; | sort | tr '\n' ' '; }
+
+# Two gateways: loopback plus both, each with the same listener options and --pump hand-off.
+start_relay PATH="$tmp/bin:$PATH" GW_BRIDGE='172.17.0.1 ' GW_K3D='172.30.0.1 '
+[[ "$(bound)" == '127.0.0.1 172.17.0.1 172.30.0.1 ' ]] || fail "bound: $(bound)"
+for addr in 127.0.0.1 172.17.0.1 172.30.0.1; do
+  grep -qx "TCP-LISTEN:4321,bind=$addr,reuseaddr,fork" "$SOCAT_DIR/$addr" || fail "socat listener: $(cat "$SOCAT_DIR/$addr")"
+  grep -q '^EXEC:.*llm-relay --pump 4321$' "$SOCAT_DIR/$addr" || fail "socat EXEC: $(cat "$SOCAT_DIR/$addr")"
+  grep -q "^Relaying $addr:4321 " "$tmp/out" || fail "no start-up line for $addr: $(cat "$tmp/out")"
+done
+grep -q 'host\.docker\.internal:4321/v1.*--add-host=host\.docker\.internal:host-gateway' "$tmp/out" || fail "no host.docker.internal line: $(cat "$tmp/out")"
+grep -q 'host\.k3d\.internal:4321/v1' "$tmp/out" || fail "no host.k3d.internal line: $(cat "$tmp/out")"
+stop_relay
+((relay_status != 0)) || fail 'Ctrl+C left the relay with exit status 0'
+
+# Bad values: never bound, each named in a warning; an address on both networks binds once.
+# A leading zero (012.0.0.1) is refused: socat reads it as octal, so the text checked is not
+# the address bound.
+start_relay PATH="$tmp/bin:$PATH" GW_BRIDGE='172.17.0.1 0.0.0.0 fd00::1 ' GW_K3D='8.8.8.8 172.17.0.1 012.0.0.1 '
+[[ "$(bound)" == '127.0.0.1 172.17.0.1 ' ]] || fail "bound: $(bound)"
+(($(grep -c '^TCP-LISTEN' "$SOCAT_DIR/172.17.0.1") == 1)) || fail '172.17.0.1 was bound twice'
+for bad in 0.0.0.0 8.8.8.8 fd00::1 012.0.0.1; do
+  grep -qF "skipping $bad" "$tmp/out" || fail "no warning for $bad: $(cat "$tmp/out")"
+done
+stop_relay
+
+# docker fails, or is absent from PATH: loopback only.
+start_relay PATH="$tmp/bin:$PATH" DOCKER_FAIL=1 GW_BRIDGE='172.17.0.1 '
+[[ "$(bound)" == '127.0.0.1 ' ]] || fail "bound with docker failing: $(bound)"
+stop_relay
+start_relay PATH="$tmp/nodocker" GW_BRIDGE='172.17.0.1 '
+[[ "$(bound)" == '127.0.0.1 ' ]] || fail "bound without docker: $(bound) $(cat "$tmp/out")"
+stop_relay
+
+# One listener ends, failing or with status 0: the relay stops the others and exits non-zero.
+for status in 1 0; do
+  start_relay PATH="$tmp/bin:$PATH" GW_BRIDGE='172.17.0.1 ' GW_K3D='172.30.0.1 ' FAIL_ADDR=172.30.0.1 FAIL_STATUS="$status"
+  wait_relay
+  ((relay_status != 0)) || fail "relay exited 0 after a listener ended with $status: $(cat "$tmp/out")"
+  assert_no_socat
+done
+
 refute_match 'bind=0\.0\.0\.0|TCP-LISTEN:[0-9]+,fork' "$RELAY"
 
 echo 'llm-relay tests passed.'
