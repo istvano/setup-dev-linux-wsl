@@ -100,7 +100,9 @@ cleanup() {
   local pidfile
   [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
   for pidfile in "$SOCAT_DIR"/*.pid; do
-    [[ -f "$pidfile" ]] && kill "$(cat "$pidfile")" 2>/dev/null || true
+    if [[ -f "$pidfile" ]]; then
+      kill "$(cat "$pidfile")" 2>/dev/null || true
+    fi
   done
   rm -rf "$tmp"
 }
@@ -149,10 +151,13 @@ assert_no_socat() {
   done
 }
 
-# stop_relay: Ctrl+C, then the relay must be gone and so must every fake socat.
+# stop_relay: the relay must still be running; Ctrl+C must end it with 130 (its INT trap),
+# and every fake socat must be gone.
 stop_relay() {
+  kill -0 "$relay_pid" 2>/dev/null || fail "relay died before Ctrl+C: $(cat "$tmp/out")"
   kill -INT "$relay_pid"
   wait_relay
+  ((relay_status == 130)) || fail "Ctrl+C left the relay with exit status $relay_status, not 130"
   assert_no_socat
 }
 
@@ -170,7 +175,6 @@ done
 grep -q 'host\.docker\.internal:4321/v1.*--add-host=host\.docker\.internal:host-gateway' "$tmp/out" || fail "no host.docker.internal line: $(cat "$tmp/out")"
 grep -q 'host\.k3d\.internal:4321/v1' "$tmp/out" || fail "no host.k3d.internal line: $(cat "$tmp/out")"
 stop_relay
-((relay_status != 0)) || fail 'Ctrl+C left the relay with exit status 0'
 
 # Bad values: never bound, each named in a warning; an address on both networks binds once.
 # A leading zero (012.0.0.1) is refused: socat reads it as octal, so the text checked is not
