@@ -123,7 +123,12 @@ serve() {
     socat TCP-LISTEN:"$port",bind="$addr",reuseaddr,fork EXEC:"$self --pump $port" &
     LISTENERS+=("$!")
   done
-  printf 'Containers: http://host.docker.internal:%s/v1 (docker run --add-host=host.docker.internal:host-gateway), http://host.k3d.internal:%s/v1 (k3d). Ctrl+C to stop. Errors: %s\n' "$port" "$port" "$LOG"
+  if ((${#addrs[@]} > 1)); then
+    printf 'Containers: http://host.docker.internal:%s/v1 (docker run --add-host=host.docker.internal:host-gateway), http://host.k3d.internal:%s/v1 (k3d). Ctrl+C to stop. Errors: %s\n' "$port" "$port" "$LOG"
+  else
+    printf 'llm-relay: no Docker gateway found (is docker running and usable without sudo?); containers cannot reach the relay.\n' >&2
+    printf 'Ctrl+C to stop. Errors: %s\n' "$LOG"
+  fi
   # A listener never ends on its own, so one that does is a failure even with status 0:
   # stop the rest (EXIT trap) and exit non-zero.
   wait -n || status=$?

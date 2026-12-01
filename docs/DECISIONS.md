@@ -215,6 +215,7 @@ no origin and one whose name merely starts with `setup-dev-win`.
 ## ADR-013: llm-relay, an on-demand bridge to LM Studio on Windows
 
 Status: accepted, 2026-11-26, after a manual test on the WSL acceptance machine.
+(Amended by ADR-024.)
 
 WSL in NAT mode cannot reach a Windows service bound to `127.0.0.1`, and LM Studio's
 server stays on Windows' loopback ("Serve on Local Network" off). `llm-relay`
@@ -918,7 +919,7 @@ a newer pin (the proxy is the thing being removed); pinning v1 (Atlassian retire
 
 ## ADR-024: llm-relay serves containers through the Docker gateways
 
-Status: accepted, 2026-12-01. Amends ADR-013 (the relay no longer listens on
+Status: accepted, 2026-12-01; operator acceptance pending (TASKS W7a). Amends ADR-013 (the relay no longer listens on
 `127.0.0.1` alone). Design: `docs/superpowers/specs/2026-12-01-llm-relay-containers-design.md`.
 
 A container's `127.0.0.1` is its own, so the loopback relay of ADR-013 is invisible to a
@@ -934,15 +935,19 @@ container on a Docker bridge and to a pod in a k3d cluster. Both need LM Studio.
    the gateway of the cluster's network).
 2. **Private-address rule.** A gateway is bound only if it is a private IPv4 address:
    10/8, 172.16/12 or 192.168/16, written without leading zeros. Anything else is skipped
-   with a warning, so a mis-set network can never put the relay on a routable address.
+   with a warning, so a mis-set network can never put the relay on a public address.
    Duplicates are bound once. If a network is missing or docker is unusable, the relay
    listens on loopback only, as before.
 3. **Lifetime.** Ctrl+C, or any one listener exiting, stops them all, and a listener
    failure makes the command exit non-zero. Connections already open when Ctrl+C is
-   pressed drain on their own: each `--pump` process ends when its connection closes.
+   pressed are expected to drain on their own, as each `--pump` process ends when its
+   connection closes; acceptance checks this.
 4. **Exposure.** The gateway addresses exist only inside the WSL VM. WSL's NAT keeps them
-   off Windows and off the LAN. Every container on those two bridges can reach LM Studio
-   with no authentication, which is the intent. The port rule, `--check` and the Windows
+   off Windows and off the LAN. Any container on any non-internal network of the WSL Docker
+   daemon, any pod of any k3d cluster, and every WSL process can reach both gateway
+   listeners and so LM Studio, with no authentication: traffic to the host's own address
+   takes the INPUT path, and Docker's inter-bridge isolation filters only forwarded
+   traffic. That is the intent. The addresses are not reachable from Windows or the LAN. The port rule, `--check` and the Windows
    half are unchanged.
 
 Rejected:

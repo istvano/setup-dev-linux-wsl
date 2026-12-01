@@ -122,7 +122,7 @@ start_relay() {
   while :; do
     announced="$(grep -c '^Relaying ' "$tmp/out" || true)"
     started="$(find "$SOCAT_DIR" -name '*.pid' | wc -l | tr -d ' ')"
-    if grep -q 'host\.k3d\.internal' "$tmp/out" && ((announced == started)); then
+    if grep -q 'host\.k3d\.internal\|no Docker gateway found' "$tmp/out" && ((announced == started)); then
       return 0
     fi
     kill -0 "$relay_pid" 2>/dev/null || return 0
@@ -173,7 +173,7 @@ for addr in 127.0.0.1 172.17.0.1 172.30.0.1; do
   grep -q "^Relaying $addr:4321 " "$tmp/out" || fail "no start-up line for $addr: $(cat "$tmp/out")"
 done
 grep -q 'host\.docker\.internal:4321/v1.*--add-host=host\.docker\.internal:host-gateway' "$tmp/out" || fail "no host.docker.internal line: $(cat "$tmp/out")"
-grep -q 'host\.k3d\.internal:4321/v1' "$tmp/out" || fail "no host.k3d.internal line: $(cat "$tmp/out")"
+grep -q '^Containers: .*host\.k3d\.internal:4321/v1' "$tmp/out" || fail "no host.k3d.internal line: $(cat "$tmp/out")"
 stop_relay
 
 # Bad values: never bound, each named in a warning; an address on both networks binds once.
@@ -190,6 +190,8 @@ stop_relay
 # docker fails, or is absent from PATH: loopback only.
 start_relay PATH="$tmp/bin:$PATH" DOCKER_FAIL=1 GW_BRIDGE='172.17.0.1 '
 [[ "$(bound)" == '127.0.0.1 ' ]] || fail "bound with docker failing: $(bound)"
+grep -qF 'llm-relay: no Docker gateway found (is docker running and usable without sudo?); containers cannot reach the relay.' "$tmp/out" || fail "no no-gateway line: $(cat "$tmp/out")"
+! grep -q '^Containers:' "$tmp/out" || fail "Containers line with no gateway: $(cat "$tmp/out")"
 stop_relay
 start_relay PATH="$tmp/nodocker" GW_BRIDGE='172.17.0.1 '
 [[ "$(bound)" == '127.0.0.1 ' ]] || fail "bound without docker: $(bound) $(cat "$tmp/out")"

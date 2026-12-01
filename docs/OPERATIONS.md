@@ -599,7 +599,9 @@ Containers cannot use `127.0.0.1`, which is their own. `llm-relay` also listens 
 IPv4 gateway of the Docker network `bridge` and of `k3d-lan` (or `$SUBSTRATE_NETWORK`),
 and prints one `Relaying <address>:1234 (WSL) to localhost:1234 (Windows).` line per
 address. A gateway that is not a private IPv4 address is skipped with a warning. If docker
-is unusable or a network is missing, only loopback is bound.
+is unusable or a network is missing, only loopback is bound. `llm-relay` reads
+`SUBSTRATE_NETWORK` from the environment only, not from `substrate.env`; if the substrate
+network was renamed there, export it before starting `llm-relay`.
 
 - Docker: `docker run --add-host=host.docker.internal:host-gateway ...`, then
   `http://host.docker.internal:1234/v1`.
