@@ -38,7 +38,12 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
       setup-dev-win's `verify.ps1` shows "OK Claude Code managed policy".
 - [ ] L6 `test-install` (script built in PR #20; acceptance pending setup-dev-win's
       test-vm run): done when `script/test-vm.ps1` (W6) prints PASS; ADR-021.
-- [ ] W7 (both repositories): the LM Studio bridge, `local-llm` profile (spec 8.2).
+- [ ] W7a (both repositories): the LM Studio bridge for containers (ADR-024; built, acceptance
+      pending). Done when, with LM Studio serving and `llm-relay` running in WSL,
+      `docker run --rm --add-host=host.docker.internal:host-gateway curlimages/curl:8.11.1 -s http://host.docker.internal:1234/v1/models`
+      and, from a pod in a k3d cluster on `k3d-lan`,
+      `curl -s http://host.k3d.internal:1234/v1/models` both print the model list.
+- [ ] W7b (both repositories): the rest of W7, backup and runbooks, `local-llm` profile (spec 8.2).
 
 ## Milestone 1 follow-ups
 

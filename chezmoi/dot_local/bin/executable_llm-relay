@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# llm-relay — reach LM Studio on Windows from WSL, with nothing on a network interface.
+# llm-relay — reach LM Studio on Windows from WSL and its containers, with nothing on the LAN.
 #
-#   llm-relay [port]           relay WSL 127.0.0.1:<port> to Windows localhost:<port> (default 1234)
+#   llm-relay [port]           relay WSL 127.0.0.1:<port> and the Docker gateways to Windows localhost:<port> (default 1234)
 #   llm-relay --check [port]   send one request through the bridge and print the result
 #
 # Run it in a terminal tab while you use LM Studio; Ctrl+C stops it.
 #
 # Managed by chezmoi from chezmoi/dot_local/bin/executable_llm-relay; edit it there.
-# How it works (spec 8.2, ADR-013): socat listens on WSL's loopback only. Each
-# connection starts the inbox Windows PowerShell through WSL interop, which connects
-# to LM Studio on Windows' loopback and copies bytes both ways. LM Studio's "Serve on
-# Local Network" stays off and no Windows firewall rule is needed. A tested design
-# choice: the PowerShell command is passed by this script's --pump mode rather than on
-# socat's command line, because socat rejects an address that long.
+# How it works (spec 8.2, ADR-013): socat listens on WSL's loopback and on the private
+# IPv4 gateways of the Docker networks `bridge` and `$SUBSTRATE_NETWORK` (default
+# k3d-lan), which exist only inside the WSL VM; containers reach those as
+# host.docker.internal and host.k3d.internal. Each connection starts the inbox Windows
+# PowerShell through WSL interop, which connects to LM Studio on Windows' loopback and
+# copies bytes both ways. LM Studio's "Serve on Local Network" stays off and no Windows
+# firewall rule is needed. A tested design choice: the PowerShell command is passed by
+# this script's --pump mode rather than on socat's command line, because socat rejects
+# an address that long.
 set -Eeuo pipefail
 
 PS_EXE="${LLM_RELAY_POWERSHELL:-/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
@@ -66,16 +69,71 @@ check() {
   return 1
 }
 
+# Only 10/8, 172.16/12 and 192.168/16 in plain dotted-quad form may be bound. A leading
+# zero is refused because socat would read the octet as octal.
+private_ipv4() {
+  local octet='(0|[1-9][0-9]{0,2})' a b c d
+  [[ "$1" =~ ^$octet\.$octet\.$octet\.$octet$ ]] || return 1
+  a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]} c=${BASH_REMATCH[3]} d=${BASH_REMATCH[4]}
+  ((a <= 255 && b <= 255 && c <= 255 && d <= 255)) || return 1
+  ((a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)))
+}
+
+# The addresses to listen on: loopback, then each network's gateway. A missing network,
+# or a docker that is absent, stopped or refused, adds nothing.
+listen_addresses() {
+  local net gw addrs=(127.0.0.1) gws
+  for net in bridge "${SUBSTRATE_NETWORK:-k3d-lan}"; do
+    read -ra gws <<<"$(docker network inspect "$net" -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' 2>/dev/null || true)"
+    for gw in "${gws[@]}"; do
+      if ! private_ipv4 "$gw"; then
+        printf 'llm-relay: skipping %s (network %s): not a private IPv4 address.\n' "$gw" "$net" >&2
+      elif [[ " ${addrs[*]} " != *" $gw "* ]]; then
+        addrs+=("$gw")
+      fi
+    done
+  done
+  printf '%s\n' "${addrs[@]}"
+}
+
+# Ctrl+C or any exit stops every listener and waits for it.
+LISTENERS=()
+stop_listeners() {
+  local pid
+  for pid in "${LISTENERS[@]}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  wait
+}
+
 serve() {
-  local port=$1 self
+  local port=$1 self addr addrs status=0
   command -v socat >/dev/null 2>&1 || die "socat is not installed (it is in apt/base.list; run ./bootstrap apply)."
   if ss -Hltn "sport = :$port" 2>/dev/null | grep -q .; then
     die "port $port is already in use in WSL (is another llm-relay running?)."
   fi
   check "$port" || printf 'Starting anyway; requests will fail until LM Studio is serving.\n' >&2
   self="$(readlink -f "$0")"
-  printf 'Relaying 127.0.0.1:%s (WSL) to localhost:%s (Windows). Ctrl+C to stop. Errors: %s\n' "$port" "$port" "$LOG"
-  exec socat TCP-LISTEN:"$port",bind=127.0.0.1,reuseaddr,fork EXEC:"$self --pump $port"
+  mapfile -t addrs < <(listen_addresses)
+  trap stop_listeners EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  for addr in "${addrs[@]}"; do
+    printf 'Relaying %s:%s (WSL) to localhost:%s (Windows).\n' "$addr" "$port" "$port"
+    socat TCP-LISTEN:"$port",bind="$addr",reuseaddr,fork EXEC:"$self --pump $port" &
+    LISTENERS+=("$!")
+  done
+  if ((${#addrs[@]} > 1)); then
+    printf 'Containers: http://host.docker.internal:%s/v1 (docker run --add-host=host.docker.internal:host-gateway), http://host.k3d.internal:%s/v1 (k3d). Ctrl+C to stop. Errors: %s\n' "$port" "$port" "$LOG"
+  else
+    printf 'llm-relay: no Docker gateway found (is docker running and usable without sudo?); containers cannot reach the relay.\n' >&2
+    printf 'Ctrl+C to stop. Errors: %s\n' "$LOG"
+  fi
+  # A listener never ends on its own, so one that does is a failure even with status 0:
+  # stop the rest (EXIT trap) and exit non-zero.
+  wait -n || status=$?
+  printf 'llm-relay: a listener exited with status %s; stopping.\n' "$status" >&2
+  exit $((status ? status : 1))
 }
 
 main() {
