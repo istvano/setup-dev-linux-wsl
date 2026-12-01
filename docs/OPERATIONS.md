@@ -595,10 +595,31 @@ with `git verify-commit` against an allowed_signers file that still lists the ol
    that LM Studio answers, then relays until you press Ctrl+C.
 3. Point tools at `http://127.0.0.1:1234/v1` inside WSL.
 
+Containers cannot use `127.0.0.1`, which is their own. `llm-relay` also listens on the
+IPv4 gateway of the Docker network `bridge` and of `k3d-lan` (or `$SUBSTRATE_NETWORK`),
+and prints one `Relaying <address>:1234 (WSL) to localhost:1234 (Windows).` line per
+address. A gateway that is not a private IPv4 address is skipped with a warning. If docker
+is unusable or a network is missing, only loopback is bound.
+
+- Docker: `docker run --add-host=host.docker.internal:host-gateway ...`, then
+  `http://host.docker.internal:1234/v1`.
+- k3d cluster on `k3d-lan`: `http://host.k3d.internal:1234/v1`.
+
+Acceptance, with LM Studio serving and `llm-relay` running:
+
+    docker run --rm --add-host=host.docker.internal:host-gateway curlimages/curl:8.11.1 -s http://host.docker.internal:1234/v1/models
+
+and, from a pod in a k3d cluster on `k3d-lan`:
+
+    curl -s http://host.k3d.internal:1234/v1/models
+
+Each prints LM Studio's model list. Ctrl+C stops every listener; connections already open
+finish on their own.
+
 `llm-relay --check` sends one request and prints LM Studio's answer, or "Nothing listens on
 Windows localhost:1234" when the server is off. Errors from the Windows side are in
 `~/.local/state/llm-relay.log`. "port 1234 is already in use" means another `llm-relay`
-is running. See ADR-013.
+is running. See ADR-013 and ADR-024.
 
 ## Quick SSH: conn
 
