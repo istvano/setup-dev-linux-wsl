@@ -958,3 +958,77 @@ Rejected:
 - **C, LM Studio "Serve on Local Network" plus a Windows Firewall rule.** It puts the
   server on the LAN interface, which ADR-013 refuses. It stays an operator-only fallback,
   never set up by this repository.
+
+## ADR-025: The mcp command, source, machine-local servers, suspend
+
+Status: accepted, 2026-12-02. Follows setup-dev-mac ADR-060 and extends ADR-019 and ADR-023.
+Their rules are unchanged: an entry is an exact command with a pinned version or an exact
+https URL, and the policy allows nothing else. Design:
+`setup-dev-mac/docs/superpowers/specs/2026-12-02-mcp-catalogue-local-suspend-design.md`.
+
+**Why.** With the policy installed, a Claude Code session loaded only Atlassian and reported the
+other servers blocked. The operator needs the public servers and claude.ai connectors allowed
+by the narrowest entry, servers that name a private host or a machine path without those values
+entering a tracked file, and a way to set the policy aside briefly and put it back.
+
+1. **The catalogue grows to 19 entries, each with a `source`.** `mcp/catalogue.json` stays
+   byte for byte setup-dev-mac's. `source` is `user` (the operator registers it), `plugin`,
+   `connector` (claude.ai; has a URL) or `project`. The fourth value exists because
+   context7's hosted URL (`context7-remote`) is brought by a project's `.mcp.json`, which the
+   spec had no word for. Only `user` entries are installed or repinned. `source` is validated
+   and never rendered, so the Claude Code file is still byte for byte the Mac's
+   `mcp/managed-settings.json` and the Codex file gains one table per command or URL entry.
+2. **A machine-local file.** `~/.config/setup-dev-linux-wsl/mcp-local.json` (override
+   `AGENT_POLICY_LOCAL`) is a JSON array in the catalogue's shape, `source` optional (means
+   `user`). The catalogue's rules apply, except that `http` is allowed for `127.0.0.1`,
+   `localhost` or `[::1]` with an explicit numeric port, and a name must not equal a
+   catalogue name. It is untracked. It renders to Claude Code's
+   `managed-settings.d/50-local.json` and to a `# machine-local` section of Codex's
+   `requirements.toml`. Absent or empty: nothing local, and a stale drop-in is removed after
+   a backup. Invalid: nothing is installed, exit non-zero, the entry named.
+3. **Hardened rules, ported from the Mac's final review.** A URL is parsed, not matched: the
+   scheme is literally `http` or `https`, no `@` (userinfo), no `*` anywhere, a port empty or
+   all digits. A resolver command (npx, uvx) allows before the package spec only `-y`,
+   `--yes`, `-q`, `--quiet` and `--package`/`-p`/`--from` with a pinned value, because
+   `--with`, `--registry` and the like let a pinned spec run unpinned code. Whitespace inside
+   a spec is refused. The local file is the one input that widens the allowlist as root, so it
+   must be owned by the invoking user and not group- or world-writable, and it is validated
+   and rendered from one read. Before the sudo step the entries it allows are printed with a
+   `diff -u` against the installed drop-in (on resume, the suspended copy). The drop-in is
+   installed as a root-owned `50-local.json.new`, re-read as root, and renamed into place
+   only when it hashes to the bytes shown and is exactly `{"allowedMcpServers": [...]}`;
+   otherwise `.new` is removed. `--check` fails on any other `managed-settings.d/*.json`
+   (each can widen the allowlist or turn `allowManagedMcpServersOnly` off) and on a Claude Code
+   directory that is not root-owned or is group- or world-writable. One Python implementation
+   (`script/lib/mcp_catalogue.py`, and the validator embedded in `script/agent-policy`) serves
+   the catalogue, the local file and the tests.
+4. **Suspension covers Claude Code only.** `script/mcp policy suspend` moves the managed file
+   and the drop-in into `<claude dir>/suspended/` with a UTC stamp; Claude Code then loads any
+   server. Codex stays enforced: it is the cheap place to keep a control, and the need was
+   Claude Code's connectors. `resume` installs the declared render and the local file as it
+   stands, not the moved copies, and removes `suspended/`; a normal apply clears a suspension
+   too. While suspended `--check` (so `script/verify`) fails with `Claude Code MCP policy
+   SUSPENDED since <time>; run script/mcp policy resume`. There is no timer.
+5. **The `script/mcp` command**, with the Mac's words: `list`, `install`, `versions`,
+   `repin` and `policy apply|verify|diff|suspend|resume`. `policy` runs `script/agent-policy`
+   with the profiles chezmoi has recorded. `install` targets Claude Code when `ai-agents` is
+   selected and Codex when `dev` is, and refuses unless each targeted agent's INSTALLED
+   policy contains the entry (by content), so it never registers a server Codex would
+   disable. `repin` rewrites only the version, in the catalogue and in both golden files
+   (`tests/fixtures/agent-policy/*`), runs `tests/agent-policy.sh` and
+   `tests/update-report.sh`, restores all three on any failure or interrupt, never commits and
+   prints the change to make in setup-dev-mac and setup-dev-win. There is no render step here:
+   `agent-policy` renders at apply time, and the golden files stand in for the Mac's.
+6. **`update-report` compares against setup-dev-mac's `mcp/catalogue.json`**, whole entries
+   (name, source, command or URL), order-insensitive, instead of `managed-settings.json`.
+   After a real repin, `tests/agent-policy.sh` compares the catalogue with versions masked,
+   so the suite stays green until the Mac repins too; names, sources, commands and URLs stay
+   exact.
+7. **WSL.** In `dev`, Claude Code follows the Windows policy and its drop-ins
+   (`wslInheritsWindowsSettings`), so `/etc/claude-code` is a fallback there. A server used
+   only in WSL must also go in setup-dev-win's local file. Whether WSL's Claude Code reads the
+   Windows `managed-settings.d` is not documented and is an acceptance item.
+
+Rejected: everything in the catalogue (private hosts and paths in a tracked file, and every
+machine allowing every project's servers); dropping `allowManagedMcpServersOnly` so user
+settings can add entries (any config file could then widen the policy); suspending Codex too.

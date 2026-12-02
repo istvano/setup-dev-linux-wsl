@@ -132,3 +132,12 @@ Tests and CI:
       updated config to /etc/docker/daemon.json" and "It is recommended that docker daemon be
       restarted" even when the file is unchanged and no restart follows (seen 2026-12-02).
       Show that output only when daemon.json changed or nvidia-ctk failed.
+- [ ] ADR-025 acceptance, by hand, in `dev`: (1) a new Claude Code session lists every allowed
+      server and connector while Canva stays blocked; (2) a server in `mcp-local.json` loads,
+      and stops loading once the file is removed and the policy re-applied; (3) `script/mcp
+      policy suspend` fails verify and loads the connectors, `resume` passes again; (4)
+      `claude mcp add --transport http probe https://example.com/mcp` is still refused. Also:
+      whether Claude Code in WSL reads the Windows `managed-settings.d` (a server only in
+      `mcp-local.json` here, and not in setup-dev-win's, shows it); `script/mcp install` registers
+      in both Claude Code and Codex and Codex does not disable the entries; and which of
+      context7's two URLs Claude Code matches (the unused entry is then removed).
