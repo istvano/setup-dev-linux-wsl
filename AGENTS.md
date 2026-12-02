@@ -66,7 +66,8 @@ host capability. Do not install a daemon natively merely because a package exist
   `pins.lock` is not used: vendor packages are unpinned (ADR-011).
 - `homebrew/brew.lock`: the pinned Homebrew tag and commit (ADR-004).
 - `chezmoi/`: user configuration and idempotent apply hooks.
-- `mcp/`: the approved MCP policy catalogue. Future work; it does not exist yet.
+- `mcp/`: the approved MCP policy catalogue (`catalogue.json`, ADR-019, ADR-025), identical across
+  the three repositories; `script/mcp` and `script/agent-policy` render and install it.
 - `script/`: orchestration, validation and maintenance commands.
 - `docs/ARCHITECTURE.md`: current boundaries and configuration flow.
 - `docs/DECISIONS.md`: durable architectural decisions (ADR log).

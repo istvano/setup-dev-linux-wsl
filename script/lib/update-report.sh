@@ -24,15 +24,14 @@ catalogue_pins() {
   ' "$1"
 }
 
-# mac_divergence LOCAL_CATALOGUE MAC_SETTINGS_JSON: the servers one side has and the
-# other lacks. Each command is an ordered argument array compared as exact JSON, so
-# a reordered file is not divergence but reordered arguments are. A Mac entry allowed
-# by serverUrl instead of serverCommand is compared as {"serverUrl": ...}, never null,
-# and so is a {name, url} entry here.
+# mac_divergence LOCAL_CATALOGUE MAC_CATALOGUE: the entries one side has and the other lacks.
+# Both files are catalogues, [{name, source, command|url}]. A whole entry is compared as exact
+# JSON, so a changed pin, URL, source or argument order is divergence, while a reordered file
+# or a different key order inside an entry is not. Each line is the entry, compact.
 mac_divergence() {
   jq -nr --slurpfile here "$1" --slurpfile mac "$2" '
-    ($here[0] | map(.command // {serverUrl: .url})) as $h
-    | ($mac[0].allowedMcpServers | map(.serverCommand // {serverUrl})) as $m
+    ($here[0]) as $h
+    | ($mac[0]) as $m
     | (($h - $m)[] | "only here: " + tojson),
       (($m - $h)[] | "only on the Mac: " + tojson)
   '

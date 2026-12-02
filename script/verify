@@ -117,7 +117,10 @@ if [[ -n "$vendors" ]]; then
   check "GPU ($vendors)" "$ROOT/script/gpu-check" --target "$target" --vendors "$vendors"
 fi
 if [[ ",$profiles," == *,ai-agents,* || ",$profiles," == *,dev,* ]]; then
-  check "agent policy" "$ROOT/script/agent-policy" --profiles "$profiles" --check
+  # The real check, whatever the shell exports: the test overrides point it at another
+  # catalogue or directory, or relax the owner rule. AGENT_POLICY_LOCAL stays, the operator's
+  # documented path for the machine-local file.
+  check "agent policy" env -u AGENT_POLICY_CATALOGUE -u AGENT_POLICY_CLAUDE_DIR -u AGENT_POLICY_CODEX_DIR -u AGENT_POLICY_ROOT_UID "$ROOT/script/agent-policy" --profiles "$profiles" --check
 fi
 check "Homebrew" "$ROOT/script/install-homebrew" --check
 check "Homebrew packages ($profiles, $shell_choice)" "$ROOT/script/packages" "${package_args[@]}" --check

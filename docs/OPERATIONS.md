@@ -384,14 +384,15 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   it (CI integration, `script/test-install`). This machine is already current through
   `brew update`.
 - `== MCP catalogue ==`: each npm and PyPI pin in `mcp/catalogue.json` against its
-  registry (a URL entry has no pin: it prints `not checked: atlassian (remote URL, no
-  version pin)` and makes no request), then the divergence from setup-dev-mac's `mcp/managed-settings.json`. A pin
+  registry (a URL entry has no pin: it prints `not checked: <name> (remote URL, no
+  version pin)` and makes no request), then the divergence from setup-dev-mac's `mcp/catalogue.json` (whole entries, name, `source`
+  and command or URL, compared as exact JSON; order does not matter). A pin
   npm has deprecated or PyPI has yanked is stale whatever its number says
   (`<package> <pin> is deprecated on npm: <message>; latest is <latest>`, or
   `is yanked on PyPI`): a package that changes version scheme can pin a number higher
   than its new latest. Stale
   pin: bump it in `mcp/catalogue.json` and keep the Mac's catalogue in step. Divergence
-  prints `only here:` and `only on the Mac:` server commands or URLs; reconcile one copy with the
+  prints `only here:` and `only on the Mac:` entries; reconcile one copy with the
   other (each repository keeps its own).
 - `== CI toolchain ==`: tool versions installed by `.github/workflows/` and actions pinned
   by SHA, against their latest GitHub releases. Bump the `@version`, `CHEZMOI_VERSION` AND
@@ -417,12 +418,16 @@ packages") and `./script/verify` checks it. What is installed where:
 | `ai-agents` | `/etc/claude-code/managed-settings.json` | Claude Code |
 | `dev` | `/etc/codex/requirements.toml` | Codex |
 
-Both are rendered from `mcp/catalogue.json` (ADR-019), mode `0644 root:root`. A changed
-existing file is first copied to `<file>.backup.<UTC timestamp>`, with a warning; nothing
-is deleted. Each file is owned whole by the script: any other key in it survives only in
+Both are rendered from `mcp/catalogue.json` (ADR-019), mode `0644 root:root`. Each is
+staged as `<file>.new` and checked as root (its hash, owner, mode, not a symlink) before it
+is moved into place, and apply refuses a policy directory another user can write to. A changed
+existing file is first copied to `<file>.backup.<UTC timestamp>` (root's, `0644`), with a
+warning; nothing is deleted. Each file is owned whole by the script: any other key in it survives only in
 the backup. Extra Claude Code settings belong in `/etc/claude-code/managed-settings.d/`.
 `./script/agent-policy --profiles CSV --check` reports drift (with up to 20 lines of
-`diff -u` for a differing file) and exits 1 without sudo. It needs python3 3.11+,
+`diff -u` for a differing file, and a file that is a symlink, not root's or not `0644`) and
+exits 1 without sudo. `./script/verify` runs it with the test-only `AGENT_POLICY_*`
+overrides unset, all but `AGENT_POLICY_LOCAL`. It needs python3 3.11+,
 installed by `apt/base.list`; on a bare machine `--check` says it cannot check yet.
 
 **Effect on existing servers.** After the first apply, every Claude Code MCP server
@@ -442,18 +447,63 @@ detection parses `/mnt/c/Program Files/ClaudeCode/managed-settings.json` with
 python3 and reads the top-level key only: it reports, it never enforces, and it is never a failure. When a Windows admin document is
 present, Claude Code ignores `/etc/claude-code`.
 
-### Adding a catalogue server
-
-The policy bounds what may be added; it adds nothing. For a server in the catalogue, use
-its exact command, or its exact URL, copied from `mcp/catalogue.json`:
+### The mcp command (ADR-025)
 
 ```bash
-claude mcp add context7 -- npx -y @upstash/context7-mcp@4.9.1
+./script/mcp list                 # NAME SOURCE ORIGIN ENTRY REGISTERED (Claude Code/Codex)
+./script/mcp install NAME...|--all   # register user-source servers
+./script/mcp versions             # each pin against the latest release; changes nothing
+./script/mcp repin NAME...|--all [--dry-run]
+./script/mcp policy apply | diff | verify | suspend | resume
 ```
 
-For Codex, add the matching `[mcp_servers.<name>]` entry to `~/.codex/config.toml` with the
-same command and args. Codex matches the executable exactly: a server configured with a
-full path to `npx` is disabled, so write `command = "npx"`.
+`install` registers `user` servers in Claude Code (when `ai-agents` is selected) and Codex
+(when `dev` is), and refuses a server unless each targeted agent's installed policy already
+contains it: run `policy apply` first. A `plugin`, `connector` or `project` server is brought
+by something else and there is nothing to install. For a server in the catalogue the exact
+command is in `mcp/catalogue.json`, for example
+`claude mcp add context7 -- npx -y @upstash/context7-mcp@4.9.1`. Codex matches the executable
+exactly, so a Codex entry says `command = "npx"`, not a full path.
+
+### Servers only this machine needs
+
+Put them in `~/.config/setup-dev-linux-wsl/mcp-local.json` (override `AGENT_POLICY_LOCAL`),
+never in the repository. It is a JSON array in the catalogue's shape; `source` may be omitted.
+
+```json
+[
+  { "name": "my-bridge", "command": ["/path/to/server", "--stdio"] },
+  { "name": "my-local-http", "url": "http://127.0.0.1:5055/mcp" }
+]
+```
+
+Rules: the catalogue's, plus `http` only for `127.0.0.1`, `localhost` or `[::1]` with an
+explicit port, and a name must not equal a catalogue name. The file must be owned by you and
+not writable by group or others. `policy apply` shows the entries it will allow, for Claude
+Code and for Codex, each with a diff against what is installed, before the sudo prompt, then installs
+`/etc/claude-code/managed-settings.d/50-local.json` and appends the tables to Codex's
+`requirements.toml`. Remove the file (or empty it) and re-apply to stop allowing them. An
+invalid file installs nothing and names the entry. `policy verify` also fails on any other
+`managed-settings.d/*.json` or a directory that is not root-owned.
+
+On WSL, Claude Code in `dev` follows the Windows policy and its drop-ins
+(`wslInheritsWindowsSettings`), so `/etc/claude-code` is a fallback. A server used only in
+WSL also goes in setup-dev-win's local file. Whether WSL's Claude Code reads the Windows
+`managed-settings.d` is still to be confirmed (TASKS).
+
+### Suspending the policy
+
+`./script/mcp policy suspend` moves Claude Code's managed file and drop-in into
+`/etc/claude-code/suspended/`; any server then loads. Codex stays enforced. `policy resume`
+(or any `policy apply`) installs the declared render and the local file as it stands and
+removes `suspended/`. While suspended, `policy verify` and `./script/verify` fail with
+`Claude Code MCP policy SUSPENDED since ...`. Nothing resumes it automatically.
+
+### Adding a catalogue server
+
+Add the entry (with its `source`) to `mcp/catalogue.json` here and in setup-dev-mac and
+setup-dev-win, update both golden files in `tests/fixtures/agent-policy/`, run
+`./script/test`, then `./script/mcp policy apply`.
 
 ### Moving Atlassian off mcp-remote (ADR-023)
 
@@ -478,11 +528,14 @@ the old mcp-remote authorization under Connected apps in your Atlassian account 
 
 ### Bumping a pin (three repositories)
 
-When setup-dev-mac's `./script/update-report` flags a newer MCP release, change the same
-command in setup-dev-mac `mcp/managed-settings.json`, setup-dev-win
-`mcp/managed-settings.json` and here in `mcp/catalogue.json`; compare by hand, then re-run
-`./bootstrap apply` (or `script/agent-policy`) and `./script/verify`. Each repository's
-tests check only its own copy.
+`./script/mcp versions` shows what is behind (and setup-dev-mac's `update-report` flags it).
+`./script/mcp repin NAME` rewrites the pin in `mcp/catalogue.json` and in both golden files,
+runs `tests/agent-policy.sh` and `tests/update-report.sh`, restores everything if either
+fails, never commits, and prints the same change for setup-dev-mac and setup-dev-win.
+setup-dev-win's `mcp\catalogue.json`, and so "identical across the three repositories"
+(AGENTS.md), hold once its `mcp-command` branch merges. Then
+`./script/mcp policy apply` and `./script/verify`. Until the Mac repins too, `update-report`
+reports the difference.
 
 ### Acceptance (by hand)
 
@@ -491,6 +544,7 @@ tests check only its own copy.
    fails with "not allowed by enterprise policy"; a catalogue server with its exact command
    works.
 3. An unlisted server in `~/.codex/config.toml` is reported disabled by Codex.
+4. The ADR-025 checks: see TASKS.
 
 ## Re-running safely
 
