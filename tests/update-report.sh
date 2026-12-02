@@ -70,11 +70,14 @@ expect "source differs, both directions" "$(printf '%s\n' \
 # The real catalogue against itself, and with playwright one release behind on the Mac:
 # one line each way, and the key order inside an entry does not matter.
 expect "real catalogue against itself" "" "$(mac_divergence "$ROOT/mcp/catalogue.json" "$ROOT/mcp/catalogue.json")"
-jq 'map(if .name == "playwright" then .command[2] = "@playwright/mcp@0.0.90" else . end)' \
+# The pin is whatever the catalogue carries now (`script/mcp repin` moves it); the new one is
+# a version no catalogue pins.
+live_pin="$(jq -r '.[] | select(.name == "playwright") | .command[2]' "$ROOT/mcp/catalogue.json")"
+jq 'map(if .name == "playwright" then .command[2] = "@playwright/mcp@9.9.9" else . end)' \
   "$ROOT/mcp/catalogue.json" >"$PT/mac-playwright.json"
 expect "playwright pinned differently on the Mac" "$(printf '%s\n' \
-  'only here: {"name":"playwright","source":"user","command":["npx","-y","@playwright/mcp@0.0.86"]}' \
-  'only on the Mac: {"name":"playwright","source":"user","command":["npx","-y","@playwright/mcp@0.0.90"]}')" \
+  "only here: {\"name\":\"playwright\",\"source\":\"user\",\"command\":[\"npx\",\"-y\",\"$live_pin\"]}" \
+  'only on the Mac: {"name":"playwright","source":"user","command":["npx","-y","@playwright/mcp@9.9.9"]}')" \
   "$(mac_divergence "$ROOT/mcp/catalogue.json" "$PT/mac-playwright.json")"
 jq -c 'map({command, url, source, name} | with_entries(select(.value != null)))' "$ROOT/mcp/catalogue.json" >"$PT/mac-keyorder.json"
 expect "key order inside an entry is not divergence" "" "$(mac_divergence "$ROOT/mcp/catalogue.json" "$PT/mac-keyorder.json")"
@@ -511,7 +514,13 @@ lacks 'mcp-server-fetch 2026.8.18 is pinned'
 reset_world
 serve 'https://registry.npmjs.org/@modelcontextprotocol%2Fserver-sequential-thinking' "$(cat "$FX/npm-deprecated.json")"
 serve 'https://pypi.org/pypi/mcp-server-fetch/json' "$(cat "$FX/pypi-yanked.json")"
-run_report
+# The live pins are whatever repin last set, and the fixtures above name the latest release as
+# 2.2.0 and 2026.11.27, so those two are set to the fixtures' latest here (and on the Mac copy).
+jq 'map(if .name == "sequential-thinking" then .command[2] = "@modelcontextprotocol/server-sequential-thinking@2.2.0"
+        elif .name == "fetch" then .command[1] = "mcp-server-fetch@2026.11.27" else . end)' \
+  "$ROOT/mcp/catalogue.json" >"$T/cat-fixedpins.json"
+serve 'https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/catalogue.json' "$(cat "$T/cat-fixedpins.json")"
+MCP_CATALOGUE="$T/cat-fixedpins.json" run_report
 has '@modelcontextprotocol/server-sequential-thinking 2.2.0 is current.'
 has 'mcp-server-fetch 2026.11.27 is current.'
 lacks '[WARN]'

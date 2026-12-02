@@ -24,8 +24,8 @@
 #
 # `repin` rewrites only the version in the catalogue and in the two golden files under
 # tests/fixtures/agent-policy (the renders tests/agent-policy.sh compares byte for byte), then
-# runs that test; any failure, and Ctrl-C, puts all three files back as they were. It never
-# commits, and setup-dev-mac and setup-dev-win keep their own copies of the catalogue.
+# runs the tests that read the catalogue (agent-policy, update-report); any failure, and Ctrl-C,
+# puts all three files back as they were. It never commits, and setup-dev-mac and setup-dev-win keep their own copies of the catalogue.
 set -Eeuo pipefail
 IFS=$'\n\t'
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -503,7 +503,7 @@ do_repin() {
   fi
 
   # Back all three files up first; any failure from here puts them back byte for byte.
-  local file
+  local file check
   WORK="$(mktemp -d)"
   cp -p "$CATALOGUE" "$WORK/catalogue.json"
   for file in "${GOLDENS[@]}"; do
@@ -518,8 +518,11 @@ do_repin() {
   done
   # The repository's own test compares the script's real renders with the golden files, so a
   # pin moved in one place and not the other cannot pass.
-  bash "$ROOT/tests/agent-policy.sh" >/dev/null ||
-    repin_rollback "The repinned catalogue failed tests/agent-policy.sh."
+  # Every test that reads the catalogue, so a repin that reports success leaves ./script/test green.
+  for check in agent-policy update-report; do
+    bash "$ROOT/tests/$check.sh" >/dev/null ||
+      repin_rollback "The repinned catalogue failed tests/$check.sh."
+  done
   REPIN_ACTIVE=0
 
   printf 'Make the same change in setup-dev-mac (mcp/catalogue.json) and setup-dev-win (mcp\\catalogue.json):\n'

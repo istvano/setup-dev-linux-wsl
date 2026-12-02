@@ -15,7 +15,7 @@ fail() {
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
 }
-command -v jq >/dev/null 2>&1 || fail "jq is required by tests/mcp.sh (repin runs tests/agent-policy.sh)"
+command -v jq >/dev/null 2>&1 || fail "jq is required by tests/mcp.sh (repin runs tests/agent-policy.sh and tests/update-report.sh)"
 python3 -c 'import tomllib' 2>/dev/null || fail "python3 3.11+ (tomllib) is required by tests/mcp.sh"
 [[ -x "$ROOT/script/mcp" ]] || fail "script/mcp is missing or not executable"
 
@@ -75,7 +75,10 @@ CODEX_FILE="$AGENT_POLICY_CODEX_DIR/requirements.toml"
 # helper, which rewrites the catalogue and both golden files together.
 REPO="$TMP/repo"
 mkdir -p "$REPO"
-cp -R "$ROOT/script" "$ROOT/tests" "$ROOT/mcp" "$ROOT/apt" "$REPO/"
+# Every directory the copied tests read (agent-policy and update-report), nothing else.
+for dir in script tests mcp apt .github profiles homebrew; do
+  cp -R "$ROOT/$dir" "$REPO/"
+done
 CAT="$REPO/mcp/catalogue.json"
 GOLD="$REPO/tests/fixtures/agent-policy"
 HELPER="$REPO/script/lib/mcp_catalogue.py"
@@ -486,6 +489,21 @@ grep -qxF 'Next: commit, then script/mcp policy apply && script/mcp install play
 ((($(grep -c '^Next:' "$TMP/repin2.out")) == 1)) || fail 'repin of two names printed more than one Next line'
 grep -qF '"mcp-server-fetch@2026.12.1"' "$CAT" || fail 'repin did not move the PyPI pin'
 [[ "$(cksum "$ROOT/mcp/catalogue.json" "$ROOT"/tests/fixtures/agent-policy/*)" == "$REAL_SUMS" ]] || fail 'the real files were modified by a repin test'
+# A real repin leaves the suite green: the tests that read the live catalogue still pass in
+# the copy after pins have moved, including ones update-report's cases once hard-coded.
+fixture 'https://registry.npmjs.org/@modelcontextprotocol/server-sequential-thinking' '{"dist-tags":{"latest":"3.0.0"}}'
+"$MCP" repin sequential-thinking >/dev/null
+grep -qF 'server-sequential-thinking@3.0.0"' "$CAT" || fail 'repin did not move sequential-thinking'
+for check in agent-policy update-report; do
+  bash "$REPO/tests/$check.sh" >/dev/null 2>&1 || fail "tests/$check.sh fails in the copy after a repin"
+done
+# And a repin whose result would turn one of them red is rolled back.
+printf '#!/usr/bin/env bash\nexit 1\n' >"$REPO/tests/update-report.sh"
+cp "$CAT" "$TMP/cat.before"
+fixture https://registry.npmjs.org/slack-mcp-server '{"dist-tags":{"latest":"9.0.0"}}'
+expect_failure 'failed tests/update-report.sh' "$MCP" repin slack
+cmp -s "$CAT" "$TMP/cat.before" || fail 'a repin that failed tests/update-report.sh was not rolled back'
+cp "$ROOT/tests/update-report.sh" "$REPO/tests/update-report.sh"
 cp "$TMP/cat.fixed" "$CAT"
 cp "$TMP/gold-claude.fixed" "$GOLD/managed-settings.json"
 cp "$TMP/gold-codex.fixed" "$GOLD/requirements.toml"
