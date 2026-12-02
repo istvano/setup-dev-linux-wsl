@@ -39,32 +39,45 @@ rm -r -- "$PT"
 real="$(catalogue_pins "$ROOT/mcp/catalogue.json" | wc -l)"
 expect "real catalogue pin count" "$(jq 'length' "$ROOT/mcp/catalogue.json")" "${real//[[:space:]]/}"
 
-# mac_divergence (Review Focus 4).
+# mac_divergence LOCAL MAC: whole entries (name, source, command or url) as exact JSON,
+# order-insensitive; both sides are catalogue-shaped.
 expect "identical" "" "$(mac_divergence "$FX/catalogue.json" "$FX/mac-identical.json")"
 expect "reordered file is not divergence" "" "$(mac_divergence "$FX/catalogue.json" "$FX/mac-reordered.json")"
 expect "extra on the Mac" \
-  'only on the Mac: ["npx","-y","extra-mcp@1.0.0"]' \
+  'only on the Mac: {"name":"extra","source":"user","command":["npx","-y","extra-mcp@1.0.0"]}' \
   "$(mac_divergence "$FX/catalogue.json" "$FX/mac-extra.json")"
 expect "missing on the Mac" \
-  'only here: ["npx","-y","slack-mcp-server@1.3.0"]' \
+  'only here: {"name":"slack","source":"user","command":["npx","-y","slack-mcp-server@1.3.0"]}' \
   "$(mac_divergence "$FX/catalogue.json" "$FX/mac-missing.json")"
 expect "argument order differs, both directions" "$(printf '%s\n' \
-  'only here: ["uvx","mcp-server-git@2026.11.27"]' \
-  'only on the Mac: ["uvx","--from","x","mcp-server-git@2026.11.27"]')" \
+  'only here: {"name":"git","source":"user","command":["uvx","mcp-server-git@2026.11.27"]}' \
+  'only on the Mac: {"name":"git","source":"user","command":["uvx","--from","x","mcp-server-git@2026.11.27"]}')" \
   "$(mac_divergence "$FX/catalogue.json" "$FX/mac-argdiff.json")"
-# A Mac entry allowed by serverUrl is named by its URL, not as null.
 PT="$(mktemp -d)"
-jq '.allowedMcpServers += [{"serverUrl":"https://mcp.example.test/sse"}]' "$FX/mac-identical.json" >"$PT/mac-url.json"
-expect "serverUrl entry on the Mac" \
-  'only on the Mac: {"serverUrl":"https://mcp.example.test/sse"}' \
-  "$(mac_divergence "$FX/catalogue.json" "$PT/mac-url.json")"
-# A URL entry here is compared as {"serverUrl": ...}: a different URL is divergence.
-jq '.allowedMcpServers |= map(if .serverUrl then {serverUrl: "https://mcp.atlassian.com/v1/sse"} else . end)' \
+# A different URL is divergence in both directions.
+jq 'map(if .name == "atlassian" then .url = "https://mcp.atlassian.com/v1/sse" else . end)' \
   "$FX/mac-identical.json" >"$PT/mac-v1.json"
 expect "URL entry differs, both directions" "$(printf '%s\n' \
-  'only here: {"serverUrl":"https://mcp.atlassian.com/v2/mcp"}' \
-  'only on the Mac: {"serverUrl":"https://mcp.atlassian.com/v1/sse"}')" \
+  'only here: {"name":"atlassian","source":"user","url":"https://mcp.atlassian.com/v2/mcp"}' \
+  'only on the Mac: {"name":"atlassian","source":"user","url":"https://mcp.atlassian.com/v1/sse"}')" \
   "$(mac_divergence "$FX/catalogue.json" "$PT/mac-v1.json")"
+# A different source is divergence, though the command is the same.
+jq 'map(if .name == "slack" then .source = "plugin" else . end)' "$FX/mac-identical.json" >"$PT/mac-source.json"
+expect "source differs, both directions" "$(printf '%s\n' \
+  'only here: {"name":"slack","source":"user","command":["npx","-y","slack-mcp-server@1.3.0"]}' \
+  'only on the Mac: {"name":"slack","source":"plugin","command":["npx","-y","slack-mcp-server@1.3.0"]}')" \
+  "$(mac_divergence "$FX/catalogue.json" "$PT/mac-source.json")"
+# The real catalogue against itself, and with playwright one release behind on the Mac:
+# one line each way, and the key order inside an entry does not matter.
+expect "real catalogue against itself" "" "$(mac_divergence "$ROOT/mcp/catalogue.json" "$ROOT/mcp/catalogue.json")"
+jq 'map(if .name == "playwright" then .command[2] = "@playwright/mcp@0.0.90" else . end)' \
+  "$ROOT/mcp/catalogue.json" >"$PT/mac-playwright.json"
+expect "playwright pinned differently on the Mac" "$(printf '%s\n' \
+  'only here: {"name":"playwright","source":"user","command":["npx","-y","@playwright/mcp@0.0.86"]}' \
+  'only on the Mac: {"name":"playwright","source":"user","command":["npx","-y","@playwright/mcp@0.0.90"]}')" \
+  "$(mac_divergence "$ROOT/mcp/catalogue.json" "$PT/mac-playwright.json")"
+jq -c 'map({command, url, source, name} | with_entries(select(.value != null)))' "$ROOT/mcp/catalogue.json" >"$PT/mac-keyorder.json"
+expect "key order inside an entry is not divergence" "" "$(mac_divergence "$ROOT/mcp/catalogue.json" "$PT/mac-keyorder.json")"
 rm -r -- "$PT"
 
 # workflow_pins.
@@ -247,9 +260,8 @@ reset_world() {
       serve "https://pypi.org/pypi/$package/json" "{\"info\":{\"version\":\"$version\"}}"
     fi
   done < <(catalogue_pins "$ROOT/mcp/catalogue.json")
-  jq '{allowedMcpServers: map(if .url then {serverUrl: .url} else {serverCommand: .command} end)}' \
-    "$ROOT/mcp/catalogue.json" >"$T/mac.json"
-  serve 'https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/managed-settings.json' "$(cat "$T/mac.json")"
+  cp "$ROOT/mcp/catalogue.json" "$T/mac.json"
+  serve 'https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/catalogue.json' "$(cat "$T/mac.json")"
   local name pinned
   while IFS=$'\t' read -r _ name pinned; do
     serve "https://api.github.com/repos/$name/releases/latest" "{\"tag_name\":\"$pinned\"}"
@@ -303,9 +315,10 @@ expect "baseline exit" 0 "$rc"
 headers="$(grep -E '^== ' <<<"$out")"
 expect "headers" "$(printf '%s\n' '== Declared but not installed ==' '== Waiting to upgrade ==' \
   '== Pinned tools ==' '== MCP catalogue ==' '== CI toolchain ==')" "$headers"
-# The one line no update can clear: a remote URL has no version to check.
-expect "baseline: only the URL entry is not checked" \
-  'not checked: atlassian (remote URL, no version pin)' "$(grep 'not checked:' <<<"$out")"
+# The lines no update can clear: a remote URL has no version to check, one line per URL entry.
+expect "baseline: only the URL entries are not checked" \
+  "$(jq -r '.[] | select(has("url")) | "not checked: " + .name + " (remote URL, no version pin)"' "$ROOT/mcp/catalogue.json")" \
+  "$(grep 'not checked:' <<<"$out")"
 lacks '[WARN]'
 has 'homebrew/brew.lock'
 has 'Homebrew (homebrew/brew.lock) 7.0.18 is current.'
@@ -452,7 +465,7 @@ lacks '[WARN]'
 reset_world
 run_report
 has 'not checked: atlassian (remote URL, no version pin)'
-has 'MCP catalogue matches setup-dev-mac'
+has "MCP catalogue matches setup-dev-mac's mcp/catalogue.json."
 refute_match 'mcp-remote' "$T/curl.log"
 refute_match 'mcp\.atlassian\.com' "$T/curl.log"
 # The log is not empty, so the refutations above saw real requests.
@@ -466,16 +479,16 @@ has '[WARN]'
 has '@upstash/context7-mcp'
 has '5.0.0'
 reset_world
-jq '. + [{"name":"x","command":["cargo","x@1.0.0"]}]' "$ROOT/mcp/catalogue.json" >"$T/cat-extra.json"
+jq '. + [{"name":"x","source":"user","command":["cargo","x@1.0.0"]}]' "$ROOT/mcp/catalogue.json" >"$T/cat-extra.json"
 MCP_CATALOGUE="$T/cat-extra.json" run_report
 expect "unknown registry exit" 0 "$rc"
 has 'not checked: x (no registry for cargo)'
 reset_world
-jq '.allowedMcpServers += [{"serverCommand":["npx","-y","extra-mcp@1.0.0"]}]' "$T/mac.json" >"$T/mac2.json"
-serve 'https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/managed-settings.json' "$(cat "$T/mac2.json")"
+jq '. + [{"name":"extra","source":"user","command":["npx","-y","extra-mcp@1.0.0"]}]' "$T/mac.json" >"$T/mac2.json"
+serve 'https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/catalogue.json' "$(cat "$T/mac2.json")"
 run_report
 has '[WARN]'
-has 'only on the Mac: ["npx","-y","extra-mcp@1.0.0"]'
+has 'only on the Mac: {"name":"extra","source":"user","command":["npx","-y","extra-mcp@1.0.0"]}'
 
 # A pin the registry withdrew is stale even when its number compares higher than the
 # latest: sequential-thinking moved from date versions (2026.7.4, all deprecated on npm)

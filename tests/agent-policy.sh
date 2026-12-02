@@ -21,15 +21,28 @@ FX="$ROOT/tests/fixtures/agent-policy"
 command -v jq >/dev/null 2>&1 || fail "jq is required by tests/agent-policy.sh"
 python3 -c 'import tomllib' 2>/dev/null || fail "python3 3.11+ (tomllib) is required by tests/agent-policy.sh"
 
-# --- The catalogue: the Mac's six servers, exactly and in order (setup-dev-mac ADR-029).
-expected='{"name":"context7","command":["npx","-y","@upstash/context7-mcp@4.9.1"]}
-{"name":"fetch","command":["uvx","mcp-server-fetch@2026.11.27"]}
-{"name":"git","command":["uvx","mcp-server-git@2026.11.27"]}
-{"name":"sequential-thinking","command":["npx","-y","@modelcontextprotocol/server-sequential-thinking@2.2.0"]}
-{"name":"atlassian","url":"https://mcp.atlassian.com/v2/mcp"}
-{"name":"slack","command":["npx","-y","slack-mcp-server@1.3.0"]}'
+# --- The catalogue: setup-dev-mac's nineteen entries, exactly and in order (its ADR-029, ADR-060).
+expected='{"name":"context7","source":"user","command":["npx","-y","@upstash/context7-mcp@4.9.1"]}
+{"name":"fetch","source":"user","command":["uvx","mcp-server-fetch@2026.11.27"]}
+{"name":"git","source":"user","command":["uvx","mcp-server-git@2026.11.27"]}
+{"name":"sequential-thinking","source":"user","command":["npx","-y","@modelcontextprotocol/server-sequential-thinking@2.2.0"]}
+{"name":"atlassian","source":"user","url":"https://mcp.atlassian.com/v2/mcp"}
+{"name":"slack","source":"user","command":["npx","-y","slack-mcp-server@1.3.0"]}
+{"name":"context7-remote","source":"project","url":"https://mcp.context7.com/mcp"}
+{"name":"context7-plugin","source":"plugin","url":"https://mcp.context7.com/mcp?client=claude-code-plugin"}
+{"name":"chrome-devtools","source":"plugin","command":["npx","chrome-devtools-mcp@1.11.0"]}
+{"name":"playwright","source":"user","command":["npx","-y","@playwright/mcp@0.0.86"]}
+{"name":"github","source":"plugin","url":"https://api.githubcopilot.com/mcp/"}
+{"name":"gmail","source":"connector","url":"https://gmailmcp.googleapis.com/mcp/v1"}
+{"name":"google-calendar","source":"connector","url":"https://calendarmcp.googleapis.com/mcp/v1"}
+{"name":"google-drive","source":"connector","url":"https://drivemcp.googleapis.com/mcp/v1"}
+{"name":"google-docs","source":"connector","url":"https://docsmcp.googleapis.com/mcp/v1"}
+{"name":"google-sheets","source":"connector","url":"https://sheetsmcp.googleapis.com/mcp/v1"}
+{"name":"google-slides","source":"connector","url":"https://slidesmcp.googleapis.com/mcp/v1"}
+{"name":"excalidraw","source":"connector","url":"https://mcp.excalidraw.com/mcp"}
+{"name":"claude-docs","source":"connector","url":"https://api.anthropic.com/v1/pages/mcp"}'
 [[ "$(jq -c '.[]' "$CATALOGUE")" == "$expected" ]] ||
-  fail "mcp/catalogue.json is not the Mac's six servers in order: $(jq -c '.[]' "$CATALOGUE")"
+  fail "mcp/catalogue.json is not the Mac's nineteen entries in order: $(jq -c '.[]' "$CATALOGUE")"
 refute_match '@(latest|next|beta|canary|\*)"' "$CATALOGUE"
 refute_match 'serverName' "$CATALOGUE"
 
@@ -112,63 +125,119 @@ bad_catalogue() {
     fail "catalogue with $description still wrote something: $(cat "$LOG")"
 }
 bad_catalogue '@latest' 'unpinned' \
-  '[{"name": "context7", "command": ["npx", "-y", "@upstash/context7-mcp@latest"]}]'
+  '[{"name": "context7", "source": "user", "command": ["npx", "-y", "@upstash/context7-mcp@latest"]}]'
 bad_catalogue 'an unversioned npx -y foo' 'unpinned' \
-  '[{"name": "foo", "command": ["npx", "-y", "foo"]}]'
+  '[{"name": "foo", "source": "user", "command": ["npx", "-y", "foo"]}]'
 bad_catalogue 'an unversioned scoped package' 'unpinned' \
-  '[{"name": "foo", "command": ["npx", "-y", "@scope/foo"]}]'
+  '[{"name": "foo", "source": "user", "command": ["npx", "-y", "@scope/foo"]}]'
 bad_catalogue 'an unversioned uvx package' 'unpinned' \
-  '[{"name": "foo", "command": ["uvx", "foo"]}]'
+  '[{"name": "foo", "source": "user", "command": ["uvx", "foo"]}]'
 bad_catalogue 'an empty version' 'unpinned' \
-  '[{"name": "foo", "command": ["uvx", "foo@"]}]'
+  '[{"name": "foo", "source": "user", "command": ["uvx", "foo@"]}]'
 bad_catalogue 'an empty scoped version' 'unpinned' \
-  '[{"name": "foo", "command": ["npx", "-y", "@scope/foo@"]}]'
+  '[{"name": "foo", "source": "user", "command": ["npx", "-y", "@scope/foo@"]}]'
 bad_catalogue 'a resolver naming no package' 'names no package' \
-  '[{"name": "foo", "command": ["npx", "-y"]}]'
+  '[{"name": "foo", "source": "user", "command": ["npx", "-y"]}]'
 bad_catalogue 'a duplicate name' 'duplicate' \
-  '[{"name": "git", "command": ["uvx", "mcp-server-git@2026.8.18"]}, {"name": "git", "command": ["uvx", "mcp-server-fetch@2026.8.18"]}]'
+  '[{"name": "git", "source": "user", "command": ["uvx", "mcp-server-git@2026.8.18"]}, {"name": "git", "source": "user", "command": ["uvx", "mcp-server-fetch@2026.8.18"]}]'
 bad_catalogue 'a bad name' 'name .*must match' \
-  '[{"name": "Git_Server", "command": ["uvx", "mcp-server-git@2026.8.18"]}]'
+  '[{"name": "Git_Server", "source": "user", "command": ["uvx", "mcp-server-git@2026.8.18"]}]'
 bad_catalogue 'a serverName entry' 'keys must be' \
   '[{"serverName": "github"}]'
 bad_catalogue 'a string command' 'command must be a non-empty list' \
-  '[{"name": "foo", "command": "npx -y foo@1.0.0"}]'
+  '[{"name": "foo", "source": "user", "command": "npx -y foo@1.0.0"}]'
 bad_catalogue 'an empty command' 'command must be a non-empty list' \
-  '[{"name": "foo", "command": []}]'
+  '[{"name": "foo", "source": "user", "command": []}]'
 bad_catalogue 'a control character' 'printable' \
-  '[{"name": "foo", "command": ["npx", "-y", "foo@1.0.0\n"]}]'
+  '[{"name": "foo", "source": "user", "command": ["npx", "-y", "foo@1.0.0\n"]}]'
 bad_catalogue 'an object, not a list' 'must be a list' \
   '{"name": "foo", "command": ["npx", "-y", "foo@1.0.0"]}'
 bad_catalogue 'invalid JSON' 'not valid JSON' \
   '[{"name": "foo",'
 # A URL entry: exactly {name, url}, an exact https:// URL with no wildcard.
 bad_catalogue 'a URL entry that also has a command' 'keys must be exactly' \
-  '[{"name": "atlassian", "url": "https://mcp.atlassian.com/v2/mcp", "command": ["npx", "-y", "foo@1.0.0"]}]'
+  '[{"name": "atlassian", "source": "user", "url": "https://mcp.atlassian.com/v2/mcp", "command": ["npx", "-y", "foo@1.0.0"]}]'
 bad_catalogue 'an entry with neither command nor url' 'keys must be exactly' \
   '[{"name": "atlassian"}]'
 bad_catalogue 'an http:// URL' 'must start with https://' \
-  '[{"name": "atlassian", "url": "http://mcp.atlassian.com/v2/mcp"}]'
+  '[{"name": "atlassian", "source": "user", "url": "http://mcp.atlassian.com/v2/mcp"}]'
 bad_catalogue 'a wildcard host' 'wildcard' \
-  '[{"name": "atlassian", "url": "https://*.atlassian.com/*"}]'
+  '[{"name": "atlassian", "source": "user", "url": "https://*.atlassian.com/*"}]'
 bad_catalogue 'a wildcard path' 'wildcard' \
-  '[{"name": "atlassian", "url": "https://mcp.atlassian.com/*"}]'
+  '[{"name": "atlassian", "source": "user", "url": "https://mcp.atlassian.com/*"}]'
 bad_catalogue 'a URL that is a number' 'url must' \
-  '[{"name": "atlassian", "url": 443}]'
+  '[{"name": "atlassian", "source": "user", "url": 443}]'
 bad_catalogue 'a URL with whitespace' 'url must not contain whitespace' \
-  '[{"name": "atlassian", "url": "https://mcp.atlassian.com/v2/mcp extra"}]'
+  '[{"name": "atlassian", "source": "user", "url": "https://mcp.atlassian.com/v2/mcp extra"}]'
 bad_catalogue 'a URL with a control character' 'url must not contain whitespace' \
-  '[{"name": "atlassian", "url": "https://mcp.atlassian.com/v2/mcp\u0007"}]'
+  '[{"name": "atlassian", "source": "user", "url": "https://mcp.atlassian.com/v2/mcp\u0007"}]'
 bad_catalogue 'a bad name on a URL entry' 'name .*must match' \
-  '[{"name": "Atlassian", "url": "https://mcp.atlassian.com/v2/mcp"}]'
+  '[{"name": "Atlassian", "source": "user", "url": "https://mcp.atlassian.com/v2/mcp"}]'
+# source (the Mac's ADR-060): one of user, plugin, connector, project; a connector has a url.
+bad_catalogue 'a missing source' 'keys must be exactly' \
+  '[{"name": "foo", "command": ["npx", "-y", "foo@1.0.0"]}]'
+bad_catalogue 'source cli' 'source .* must be one of' \
+  '[{"name": "foo", "source": "cli", "command": ["npx", "-y", "foo@1.0.0"]}]'
+bad_catalogue 'a connector with a command' 'a connector must have a url' \
+  '[{"name": "foo", "source": "connector", "command": ["npx", "-y", "foo@1.0.0"]}]'
+bad_catalogue 'an unknown extra key' 'keys must be exactly' \
+  '[{"name": "foo", "source": "user", "command": ["npx", "-y", "foo@1.0.0"], "env": {}}]'
+bad_catalogue 'a name starting with a hyphen' 'name .*must match' \
+  '[{"name": "-foo", "source": "user", "command": ["npx", "-y", "foo@1.0.0"]}]'
+# URLs are parsed, not pattern-matched (the Mac's hardening): each of these slipped past a
+# prefix-and-wildcard check once.
+bad_catalogue 'a wildcard in the userinfo' 'wildcard' \
+  '[{"name": "foo", "source": "user", "url": "https://localhost:1@*/mcp"}]'
+bad_catalogue 'a wildcard in the port' 'wildcard' \
+  '[{"name": "foo", "source": "user", "url": "https://127.0.0.1:443*/mcp"}]'
+bad_catalogue 'userinfo before another host' 'userinfo' \
+  '[{"name": "foo", "source": "user", "url": "http://127.0.0.1:5055@evil.example/mcp"}]'
+bad_catalogue 'userinfo on https' 'userinfo' \
+  '[{"name": "foo", "source": "user", "url": "https://mcp.example.com@evil.example/mcp"}]'
+bad_catalogue 'a wildcard path on loopback' 'wildcard' \
+  '[{"name": "foo", "source": "user", "url": "http://127.0.0.1:5055/*"}]'
+bad_catalogue 'a wildcard scheme' 'scheme' \
+  '[{"name": "foo", "source": "user", "url": "*://localhost/mcp"}]'
+bad_catalogue 'an upper-case scheme' 'scheme' \
+  '[{"name": "foo", "source": "user", "url": "HTTPS://mcp.example.com/mcp"}]'
+bad_catalogue 'a non-numeric port' 'port' \
+  '[{"name": "foo", "source": "user", "url": "https://mcp.example.com:44a3/mcp"}]'
+bad_catalogue 'a loopback http URL (the catalogue is https only)' 'must start with https://' \
+  '[{"name": "foo", "source": "user", "url": "http://127.0.0.1:5055/mcp"}]'
+# Resolver flags before the package spec: only -y, --yes, -q, --quiet and a pinned
+# --package/-p/--from. Anything else lets a pinned spec run unpinned code or another registry.
+flag_msg='not allowed before the package spec; only -y, --yes, -q, --quiet and pinned --package/-p/--from are'
+bad_catalogue 'npx --registry before the spec' "npx flag --registry is $flag_msg" \
+  '[{"name": "foo", "source": "user", "command": ["npx", "--registry", "https://evil.example", "foo@1.0.0"]}]'
+bad_catalogue 'uvx --with before the spec' "uvx flag --with is $flag_msg" \
+  '[{"name": "foo", "source": "user", "command": ["uvx", "--with", "evil", "foo@1.0.0"]}]'
+bad_catalogue 'uvx --with-requirements=file' "uvx flag --with-requirements is $flag_msg" \
+  '[{"name": "foo", "source": "user", "command": ["uvx", "--with-requirements=reqs.txt", "foo@1.0.0"]}]'
+bad_catalogue 'npx --package=evil unpinned' 'unpinned' \
+  '[{"name": "foo", "source": "user", "command": ["npx", "--package=evil", "foo@1.0.0"]}]'
+bad_catalogue 'npx -p evil unpinned' 'unpinned' \
+  '[{"name": "foo", "source": "user", "command": ["npx", "-p", "evil", "foo@1.0.0"]}]'
+bad_catalogue 'uvx --from evil unpinned' 'unpinned' \
+  '[{"name": "foo", "source": "user", "command": ["uvx", "--from", "evil", "foo@1.0.0"]}]'
+bad_catalogue 'a --package naming no value' 'names no value' \
+  '[{"name": "foo", "source": "user", "command": ["npx", "--package"]}]'
+bad_catalogue 'a pinned --from with an unpinned spec' 'unpinned' \
+  '[{"name": "foo", "source": "user", "command": ["uvx", "--from", "evil@1.0.0", "foo"]}]'
 # The validator still accepts a well-formed catalogue, so the cases above fail for
 # their own reason and not for a broken validator.
-printf '%s\n' '[{"name": "foo", "command": ["npx", "-y", "@scope/foo@1.2.3", "--flag"]}, {"name": "bar", "url": "https://example.invalid/mcp"}]' >"$tmp/good.json"
+printf '%s\n' '[{"name": "foo", "source": "user", "command": ["npx", "-y", "@scope/foo@1.2.3", "--flag", "--registry", "https://after.spec"]}, {"name": "baz", "source": "user", "command": ["npx", "-q", "--yes", "-p", "bar@2.0.0", "baz@1.0.0"]}, {"name": "qux", "source": "plugin", "command": ["uvx", "--from=qux@3.0", "qux-cli@3.0"]}, {"name": "bar", "source": "user", "url": "https://example.invalid/mcp"}]' >"$tmp/good.json"
 fresh
 STATUS=0
 OUT="$(PATH="$bin:$PATH" FAKE_LOG="$LOG" AGENT_POLICY_CATALOGUE="$tmp/good.json" \
   AGENT_POLICY_CLAUDE_DIR="$CLAUDE_DIR" AGENT_POLICY_CODEX_DIR="$CODEX_DIR" \
   "$SCRIPT" --profiles core,dev,ai-agents 2>&1)" || STATUS=$?
 [[ "$STATUS" -eq 0 ]] || fail "a pinned scoped catalogue was refused: $OUT"
+
+# The catalogue's source is validated, never rendered: the golden files are the Mac's bytes.
+[[ "$(jq 'length' "$CATALOGUE")" -eq 19 && "$(grep -c -E '"server(Command|Url)"' "$FX/managed-settings.json")" -eq 19 ]] ||
+  fail "the catalogue and the Claude Code golden file must both carry 19 entries"
+[[ "$(grep -c '^\[mcp_servers\..*\.identity\]$' "$FX/requirements.toml")" -eq 19 ]] ||
+  fail "the Codex golden file must carry 19 tables"
 
 # --- Rendering: both files equal the golden fixtures byte for byte and parse.
 fresh
@@ -195,7 +264,8 @@ with open(sys.argv[1], "rb") as handle:
     toml = tomllib.load(handle)
 sys.exit(0 if toml["mcp_servers"]["atlassian"] == {"identity": {"url": sys.argv[2]}} else 1)
 PY
-refute_match 'wslInheritsWindowsSettings|serverName' "$CLAUDE_FILE"
+refute_match 'wslInheritsWindowsSettings|serverName|"source"' "$CLAUDE_FILE"
+refute_match '^source[[:space:]]*=|"source"' "$CODEX_FILE"
 # Codex: every command server's identity is the exact executable plus an exact matcher
 # for each argument, in order. A string identity.command would ignore the arguments (any
 # version). A URL server's identity is its exact URL.

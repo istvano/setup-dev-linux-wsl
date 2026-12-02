@@ -11,7 +11,7 @@
 #   MCP catalogue                mcp/catalogue.json pins against npm and PyPI (a pin
 #                                npm deprecated or PyPI yanked is stale; a URL entry
 #                                has no pin and is reported not checked), and its
-#                                divergence from setup-dev-mac's copy
+#                                divergence from setup-dev-mac's mcp/catalogue.json
 #   CI toolchain                 versions pinned in .github/workflows against their
 #                                latest GitHub releases
 #
@@ -71,7 +71,7 @@ brewfile="$tmp/Brewfile"
 "$ROOT/script/render-brewfile" --profiles "$profiles" --shell "$shell_choice" --output "$brewfile" >/dev/null
 
 catalogue="${MCP_CATALOGUE:-$ROOT/mcp/catalogue.json}"
-mac_catalogue_url='https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/managed-settings.json'
+mac_catalogue_url='https://raw.githubusercontent.com/istvano/setup-dev-mac/main/mcp/catalogue.json'
 github_api='https://api.github.com'
 
 # --- helpers ------------------------------------------------------------------------
@@ -396,14 +396,14 @@ if ((mcp_rows == 0)); then
 fi
 
 if fetch "$mac_catalogue_url"; then
-  if ! jq -e '.allowedMcpServers | type == "array"' "$tmp/body" >/dev/null 2>&1; then
-    not_checked 'Mac MCP catalogue' 'the file has no allowedMcpServers list'
+  if ! jq -e 'type == "array"' "$tmp/body" >/dev/null 2>&1; then
+    not_checked 'Mac MCP catalogue' 'the file is not a catalogue list'
   elif ! divergence="$(mac_divergence "$catalogue" "$tmp/body" 2>/dev/null)"; then
     not_checked 'Mac MCP catalogue' 'the comparison failed; is mcp/catalogue.json valid?'
   elif [[ -z "$divergence" ]]; then
-    success "MCP catalogue matches setup-dev-mac's managed-settings.json."
+    success "MCP catalogue matches setup-dev-mac's mcp/catalogue.json."
   else
-    report_warn "MCP catalogue differs from setup-dev-mac's managed-settings.json:"
+    report_warn "MCP catalogue differs from setup-dev-mac's mcp/catalogue.json:"
     printf '%s\n' "$divergence" | indent
     log "Reconcile mcp/catalogue.json with the Mac copy (or the Mac with this one); each repository keeps its own."
   fi

@@ -384,14 +384,15 @@ without it the script says so). It exits 0 even with stale pins; read the text. 
   it (CI integration, `script/test-install`). This machine is already current through
   `brew update`.
 - `== MCP catalogue ==`: each npm and PyPI pin in `mcp/catalogue.json` against its
-  registry (a URL entry has no pin: it prints `not checked: atlassian (remote URL, no
-  version pin)` and makes no request), then the divergence from setup-dev-mac's `mcp/managed-settings.json`. A pin
+  registry (a URL entry has no pin: it prints `not checked: <name> (remote URL, no
+  version pin)` and makes no request), then the divergence from setup-dev-mac's `mcp/catalogue.json` (whole entries, name, `source`
+  and command or URL, compared as exact JSON; order does not matter). A pin
   npm has deprecated or PyPI has yanked is stale whatever its number says
   (`<package> <pin> is deprecated on npm: <message>; latest is <latest>`, or
   `is yanked on PyPI`): a package that changes version scheme can pin a number higher
   than its new latest. Stale
   pin: bump it in `mcp/catalogue.json` and keep the Mac's catalogue in step. Divergence
-  prints `only here:` and `only on the Mac:` server commands or URLs; reconcile one copy with the
+  prints `only here:` and `only on the Mac:` entries; reconcile one copy with the
   other (each repository keeps its own).
 - `== CI toolchain ==`: tool versions installed by `.github/workflows/` and actions pinned
   by SHA, against their latest GitHub releases. Bump the `@version`, `CHEZMOI_VERSION` AND

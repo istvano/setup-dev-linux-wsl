@@ -1,8 +1,8 @@
 [
-  { "name": "context7", "command": ["npx", "-y", "@upstash/context7-mcp@4.9.1"] },
-  { "name": "fetch", "command": ["uvx", "mcp-server-fetch@2026.11.27"] },
-  { "name": "git", "command": ["uvx", "mcp-server-git@2026.11.27"] },
-  { "name": "sequential-thinking", "command": ["npx", "-y", "@modelcontextprotocol/server-sequential-thinking@2.2.0"] },
-  { "name": "atlassian", "url": "https://mcp.atlassian.com/v2/mcp" },
-  { "name": "slack", "command": ["npx", "-y", "slack-mcp-server@1.3.0"] }
+  { "name": "context7", "source": "user", "command": ["npx", "-y", "@upstash/context7-mcp@4.9.1"] },
+  { "name": "fetch", "source": "user", "command": ["uvx", "mcp-server-fetch@2026.11.27"] },
+  { "name": "git", "source": "user", "command": ["uvx", "mcp-server-git@2026.11.27"] },
+  { "name": "sequential-thinking", "source": "user", "command": ["npx", "-y", "@modelcontextprotocol/server-sequential-thinking@2.2.0"] },
+  { "name": "atlassian", "source": "user", "url": "https://mcp.atlassian.com/v2/mcp" },
+  { "name": "slack", "source": "user", "command": ["npx", "-y", "slack-mcp-server@1.3.0"] }
 ]

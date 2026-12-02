@@ -13,7 +13,8 @@
 # An MCP server is arbitrary code an agent starts with the user's privileges. The policy
 # allows only the catalogue's servers, each an exact command with a pinned version or an
 # exact https:// URL with no wildcard, and refuses anything else. A catalogue entry is
-# exactly {name, command} or {name, url}. The operator still adds the servers they want
+# exactly {name, source, command} or {name, source, url}; `source` (user, plugin, connector
+# or project) is validated and never rendered. The operator still adds the servers they want
 # (`claude mcp add`, ~/.codex/config.toml); the policy only bounds what may be added.
 #
 # Claude Code: `allowManagedMcpServersOnly: true` makes this file's `allowedMcpServers`
@@ -123,6 +124,7 @@ python3 - "$CATALOGUE" "$tmpdir" <<'PY' || die "Refusing to install an agent pol
 import json
 import re
 import sys
+from urllib.parse import urlsplit
 
 if sys.version_info < (3, 11):
     sys.exit("python3 3.11 or newer is required (tomllib); found " + sys.version.split()[0])
@@ -138,12 +140,19 @@ except OSError as error:
 except ValueError as error:
     sys.exit(f"{catalogue_path}: not valid JSON: {error}")
 
-# The pinning rules of setup-dev-mac tests/mcp-policy.sh. A resolver fetches a package
-# at run time; its package spec (the first argument that is not a flag) must carry an
-# explicit version, never a moving tag.
+# The rules of setup-dev-mac's script/lib/mcp_catalogue.py (ADR-029, ADR-060), kept here as
+# this repository's own copy. A resolver fetches a package at run time; its package spec
+# (the first argument that is not an allowed flag) must carry an explicit version.
 RESOLVERS = {"npx", "uvx", "pipx", "bunx", "pnpm", "dlx"}
 UNPINNED = re.compile(r"@(latest|next|beta|canary|\*)$")
-NAME = re.compile(r"^[a-z0-9-]+$")
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SOURCES = ("user", "plugin", "connector", "project")
+# Flags whose value names a package: each one is a package spec too, so it must be pinned,
+# or `npx --package=evil safe@1.0` runs evil unpinned.
+VALUE_FLAGS = ("--package", "-p", "--from")
+# The only other flags allowed before the package spec. Anything else (--with, --registry,
+# --with-requirements, ...) lets a pinned spec run unpinned code or fetch from elsewhere.
+NO_VALUE_FLAGS = ("-y", "--yes", "-q", "--quiet")
 
 
 def spec_is_pinned(arg):
@@ -155,35 +164,107 @@ def spec_is_pinned(arg):
     return body.rsplit("@", 1)[1] != ""  # `foo@` names no version
 
 
+def resolver_scan(command):
+    """(index of the package spec or None, problems with the flags before it)."""
+    problems = []
+    program = command[0].rsplit("/", 1)[-1]
+    index = 1
+    while index < len(command):
+        arg = command[index]
+        flag, equals, value = arg.partition("=")
+        if flag in VALUE_FLAGS:
+            if not equals:
+                if index + 1 >= len(command):
+                    problems.append(f"{program} {flag} names no value")
+                    return None, problems
+                index += 1
+                value = command[index]
+            if not spec_is_pinned(value):
+                problems.append(f"{program} {flag} {value!r} is unpinned; it needs an explicit version")
+        elif arg in NO_VALUE_FLAGS:
+            pass
+        elif arg.startswith("-"):
+            problems.append(
+                f"{program} flag {flag} is not allowed before the package spec;"
+                " only -y, --yes, -q, --quiet and pinned --package/-p/--from are"
+            )
+            return None, problems
+        else:
+            # The first non-flag argument is the package spec; what follows is the server's.
+            return index, problems
+        index += 1
+    return None, problems
+
+
+def url_problems(url):
+    """Problems with one catalogue URL: https only, parsed rather than pattern-matched."""
+    if not url or not url.isprintable() or any(c.isspace() for c in url):
+        return ["url must not contain whitespace or control characters, got " + repr(url)]
+    problems = []
+    # Literally, not after urlsplit's lowercasing: the allowlist compares the string as written.
+    scheme = url.split("://", 1)[0] if "://" in url else ""
+    if scheme not in ("http", "https"):
+        problems.append(f"url scheme must be http or https (got {scheme!r})")
+    if scheme != "https":
+        problems.append(f"url must start with https://, got {url!r}")
+    # A wildcard anywhere widens the entry past the one endpoint that was reviewed:
+    # https://127.0.0.1:443* also matches https://127.0.0.1:443@attacker.example/.
+    if "*" in url:
+        problems.append(f"url must not contain a wildcard (*), got {url!r}")
+    try:
+        netloc = urlsplit(url).netloc
+    except ValueError as error:
+        return problems + [f"url cannot be parsed: {error}"]
+    if "@" in netloc:
+        # Everything before '@' is userinfo, so the real host is whatever follows it.
+        return problems + ["url must not carry userinfo ('@' before the host)"]
+    if netloc.startswith("["):
+        close = netloc.find("]")
+        host, rest = netloc[: close + 1], netloc[close + 1 :]
+        if close < 0 or (rest and not rest.startswith(":")):
+            return problems + ["url host is not a valid bracketed address"]
+        port = rest[1:]
+    else:
+        host, _, port = netloc.partition(":")
+    if not host:
+        problems.append("url must name a host")
+    if port and not re.fullmatch(r"[0-9]{1,5}", port):
+        problems.append(f"url port must be empty or digits (got {port!r})")
+    return problems
+
+
 errors = []
 if not isinstance(catalogue, list):
-    errors.append("the catalogue must be a list of {name, command} or {name, url} entries")
+    errors.append("the catalogue must be a list of {name, source, command} or {name, source, url} entries")
     catalogue = []
 seen = set()
 for index, entry in enumerate(catalogue):
     where = f"entry {index}"
-    if not isinstance(entry, dict) or set(entry) not in ({"name", "command"}, {"name", "url"}):
-        errors.append(f"{where}: keys must be exactly name and command, or name and url")
+    if not isinstance(entry, dict) or set(entry) not in (
+        {"name", "source", "command"},
+        {"name", "source", "url"},
+    ):
+        errors.append(f"{where}: keys must be exactly name, source and one of command or url")
         continue
     name = entry["name"]
     if not isinstance(name, str) or not NAME.match(name):
-        errors.append(f"{where}: name {name!r} must match ^[a-z0-9-]+$")
+        errors.append(f"{where}: name {name!r} must match ^[a-z0-9][a-z0-9-]*$")
     elif name in seen:
         errors.append(f"{where}: duplicate name {name!r}")
     else:
         seen.add(name)
+    if entry["source"] not in SOURCES:
+        errors.append(f"{where}: source {entry['source']!r} must be one of {', '.join(SOURCES)}")
+    if entry["source"] == "connector" and "url" not in entry:
+        errors.append(f"{where}: a connector must have a url, not a command")
     if "url" in entry:
         # A remote server, allowed by its exact URL: Claude Code's serverUrl and Codex's
         # identity.url. HTTPS only, and no `*`, which Claude Code reads as a wildcard.
         url = entry["url"]
         if not isinstance(url, str):
             errors.append(f"{where}: url must be a string")
-        elif not url.startswith("https://"):
-            errors.append(f"{where}: url must start with https://, got {url!r}")
-        elif "*" in url:
-            errors.append(f"{where}: url must not contain a wildcard (*), got {url!r}")
-        elif not url.isprintable() or any(c.isspace() for c in url):
-            errors.append(f"{where}: url must not contain whitespace or control characters, got {url!r}")
+        else:
+            errors += [f"{where}: {problem}" for problem in url_problems(url)]
         continue
     command = entry["command"]
     if not isinstance(command, list) or not command or not all(isinstance(a, str) and a for a in command):
@@ -194,11 +275,16 @@ for index, entry in enumerate(catalogue):
         continue
     program = command[0].rsplit("/", 1)[-1]
     if program in RESOLVERS:
-        spec = next((a for a in command[1:] if not a.startswith("-")), None)
-        if spec is None:
+        spec_index, flag_problems = resolver_scan(command)
+        errors += [f"{where}: {problem}" for problem in flag_problems]
+        if flag_problems:
+            continue
+        if spec_index is None:
             errors.append(f"{where}: {program} invocation names no package")
-        elif not spec_is_pinned(spec):
-            errors.append(f"{where}: {program} package {spec!r} is unpinned; it needs an explicit version")
+        elif not spec_is_pinned(command[spec_index]):
+            errors.append(
+                f"{where}: {program} package {command[spec_index]!r} is unpinned; it needs an explicit version"
+            )
 if errors:
     print(f"{catalogue_path}: catalogue validation failed", file=sys.stderr)
     for error in errors:
