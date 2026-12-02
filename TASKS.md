@@ -36,8 +36,11 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
       add MCP server "probe": not allowed by enterprise policy"; `./script/verify` prints
       "Windows Claude Code policy: in place; Claude Code in this distro follows it."; and
       setup-dev-win's `verify.ps1` shows "OK Claude Code managed policy".
-- [ ] L6 `test-install` (script built in PR #20; acceptance pending setup-dev-win's
-      test-vm run): done when `script/test-vm.ps1` (W6) prints PASS; ADR-021.
+- [x] L6 `test-install` (ADR-021). Accepted 2026-12-02 through setup-dev-win's `script\test-vm.ps1`
+      on Windows 11 Pro: a throwaway Ubuntu 26.04 VM ran `script/test-install` on `main` (42b54f9),
+      both applies, verify and the smoke step (k3d cluster on `k3d-lan`, container on
+      `127.0.0.1:8080`), and printed PASS in about 5 minutes 20 seconds; a deliberately broken
+      branch ended `FAIL (bootstrap)`; on the `dev` distro `script/test-install` refused (no marker).
 - [x] W7a (both repositories): the LM Studio bridge for containers (ADR-024). Accepted on the
       `dev` distro, 2026-12-02: `llm-relay` bound `127.0.0.1`, `172.17.0.1` and `172.30.0.1`;
       `docker run --rm --add-host=host.docker.internal:host-gateway curlimages/curl:8.11.1 -s http://host.docker.internal:1234/v1/models`
