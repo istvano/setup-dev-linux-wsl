@@ -103,6 +103,35 @@ setup-dev-mac (branch `mcp-catalogue-local`, later `main`).
 - **update-report:** the Mac comparison fetches setup-dev-mac's `mcp/catalogue.json` and
   compares whole entries (name, source, command or url) as exact JSON, order-insensitive;
   `catalogue_pins` ignores `source` and keeps its rows.
+- **Hardening ported from setup-dev-mac** (its final review, 2026-12-02; amends the rules above;
+  Ruling: the ports copy the hardened behaviour, not the first version — cost if wrong: extra
+  work in Tasks 1–2):
+  - URLs are parsed with `urllib.parse.urlsplit`: the scheme must be literally `http` or
+    `https`; `@` in the netloc is refused; `*` is refused anywhere; the port is empty or all
+    digits; catalogue URLs are https only; a local loopback `http` URL needs an explicit port.
+    Refused examples (one test each): `https://localhost:1@*/mcp`, `https://127.0.0.1:443*/mcp`,
+    `http://127.0.0.1:5055@evil.example/mcp`, `http://127.0.0.1:5055/*`, `*://localhost/mcp`.
+  - Resolver commands (npx, uvx, …): before the package spec only `-y`, `--yes`, `-q`,
+    `--quiet` and `--package`/`-p`/`--from` with a pinned value (`--flag value` or
+    `--flag=value`) are allowed; anything else is refused with
+    `<program> flag <flag> is not allowed before the package spec; only -y, --yes, -q, --quiet and pinned --package/-p/--from are`.
+    Arguments after the spec are the server's.
+  - Local file: refused unless owned by the invoking user and not group- or world-writable;
+    validated and rendered from ONE read. Before the sudo step, the entries the drop-in allows
+    are printed with `diff -u` against the installed drop-in (on `--resume`, against the
+    suspended copy) and the line `These entries widen the allowlist on this machine.`; the
+    same for the Codex local section.
+  - The drop-in is installed first as root-owned `50-local.json.new`, then re-read as root:
+    its sha256 must equal the bytes shown and its content must be exactly
+    `{"allowedMcpServers": [...]}` (one-key entries) before `mv` into place; any failure removes
+    `.new` and exits non-zero, and a trap removes it on interruption.
+  - `--check` fails, naming them, on any `managed-settings.d/*.json` other than `50-local.json`,
+    and when the Claude Code directory or `managed-settings.d` is not root-owned or is group-
+    or world-writable.
+  - Lessons from the Mac build: never capture a function that sets globals or creates temp
+    files inside `$(...)`; check statuses inside `$(...)` (no errexit there); a self-referencing
+    grep excludes its own file; tests never touch the real `mcp/` files and use fixed pins in a
+    temporary repo copy; prefer python3 over bash pattern substitution for text expectations.
 - **Repository rules:** `set -Eeuo pipefail`, shfmt `-i 2 -ci`, `((!x))`; `./script/test`
   passes before every commit (only accepted local skip on macOS: `dpkg-query`); commits end
   with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; push to `mcp-command` only.
