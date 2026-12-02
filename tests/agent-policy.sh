@@ -46,15 +46,27 @@ expected='{"name":"context7","source":"user","command":["npx","-y","@upstash/con
 refute_match '@(latest|next|beta|canary|\*)"' "$CATALOGUE"
 refute_match 'serverName' "$CATALOGUE"
 
-# Nothing the script installs is ever deleted or forced. Its only rm is the trap that
-# removes its own mktemp -d render directory; that one line is excluded, by exact text.
-# shellcheck disable=SC2016  # a literal source line, not an expansion
-trap_line='trap '\''rm -rf "$tmpdir"'\'' EXIT'
-[[ "$(grep -c -x -F -- "$trap_line" "$SCRIPT")" -eq 1 ]] || fail "the render-directory trap line changed: update this test"
-assert_match '^tmpdir="\$\(mktemp -d\)"$' "$SCRIPT"
+# Nothing the script installs is deleted or forced, with four exceptions, each one exact
+# line: the render-directory trap, the cleanup that also removes that directory, the removal
+# of a refused or interrupted staged drop-in (50-local.json.new), and the removal of the
+# suspended/ directory once the policy is reinstalled. A drop-in no local file declares is
+# moved to its backup, not deleted.
+# shellcheck disable=SC2016  # literal source lines, not expansions
+allowed_rm=(
+  'trap '\''rm -rf "$tmpdir"'\'' EXIT'
+  'rm -rf "$tmpdir"'
+  'sudo rm -f -- "$STAGED" || return 1'
+  'sudo rm -r -- "$SUSPENDED_DIR"'
+)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-grep -v -x -F -- "$trap_line" "$SCRIPT" >"$tmp/script-without-trap"
+sed 's/^[[:space:]]*//' "$SCRIPT" >"$tmp/script-trimmed"
+for line in "${allowed_rm[@]}"; do
+  [[ "$(grep -c -x -F -- "$line" "$tmp/script-trimmed")" -eq 1 ]] || fail "expected exactly one line '$line' in script/agent-policy: update this test"
+done
+assert_match '^tmpdir="\$\(mktemp -d\)"$' "$SCRIPT"
+grep -v -x -F -e "${allowed_rm[0]}" -e "${allowed_rm[1]}" -e "${allowed_rm[2]}" -e "${allowed_rm[3]}" \
+  "$tmp/script-trimmed" >"$tmp/script-without-trap"
 refute_match '(^|[^[:alnum:]_-])rm |--force|unlink|shred' "$tmp/script-without-trap"
 refute_match 'curl|wget|\| *(ba)?sh' "$SCRIPT"
 
@@ -67,6 +79,8 @@ checkend="$(grep -n -F '  exit "$drift"' "$SCRIPT" | cut -d: -f1)"
 firstsudo="$(grep -n 'sudo ' "$SCRIPT" | grep -v -e '^[0-9]*:#' -e printf -e 'log ' | head -n1 | cut -d: -f1)"
 [[ -n "$guard" && -n "$checkend" && -n "$firstsudo" && "$checkend" -lt "$guard" && "$guard" -lt "$firstsudo" ]] ||
   fail "require_not_root must follow the --check branch and precede the first sudo call"
+cleanup_trap="$(grep -n '^trap cleanup EXIT$' "$SCRIPT" | cut -d: -f1)"
+[[ -n "$cleanup_trap" && "$guard" -lt "$cleanup_trap" ]] || fail "the cleanup trap (which calls sudo) must follow require_not_root"
 # require_not_root itself refuses root through is_root (tests/platform.sh proves that).
 assert_match '^require_not_root\(\) \{' "$ROOT/script/lib/common.sh"
 
@@ -74,12 +88,25 @@ bin="$tmp/bin"
 mkdir -p "$bin"
 cat >"$bin/sudo" <<'FAKE'
 #!/usr/bin/env bash
+# Logs the call, shows it on stderr where the real sudo would prompt, then runs it as the
+# current user. FAKE_TAMPER replaces a staged *.new after it is installed (what a writer
+# racing the install could do); FAKE_INTERRUPT sends SIGTERM to the script at the check.
 printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
-exec "$@"
+printf 'fake sudo: %s\n' "$*" >&2
+[[ -z "${FAKE_INTERRUPT:-}" || "$1" != python3 ]] || kill -TERM "$PPID"
+"$@"
+status=$?
+if [[ -n "${FAKE_TAMPER:-}" && "$1" == install && "${!#}" == *.new ]]; then
+  printf '%s\n' "$FAKE_TAMPER" >"${!#}"
+fi
+exit "$status"
 FAKE
 chmod +x "$bin/sudo"
 
 LOG="$tmp/fake.log"
+export AGENT_POLICY_LOCAL="$tmp/mcp-local.json"
+export AGENT_POLICY_ROOT_UID
+AGENT_POLICY_ROOT_UID="$(id -u)"
 CLAUDE_DIR="$tmp/etc/claude-code"
 CODEX_DIR="$tmp/etc/codex"
 CLAUDE_FILE="$CLAUDE_DIR/managed-settings.json"
@@ -97,9 +124,13 @@ run() {
   )" || STATUS=$?
 }
 sudo_calls() { grep -c '^sudo ' "$LOG" || true; }
+# Backups are named to the second, and two applies can share one: clear them between runs.
+clear_backups() { find "$tmp/etc" -name '*.backup.*' -exec rm -f {} +; }
 
 # Usage errors exit 1 and change nothing.
-for args in '' '--bogus' '--check' '--profiles' '--profiles --check' '--profiles nosuch'; do
+for args in '' '--bogus' '--check' '--profiles' '--profiles --check' '--profiles nosuch' '--suspend' \
+  '--profiles core,ai-agents --suspend --resume' '--profiles core,ai-agents --check --suspend' \
+  '--profiles core,ai-agents --resume --check'; do
   fresh
   # shellcheck disable=SC2086  # deliberate split of the argument string
   run $args
@@ -369,6 +400,281 @@ grep -qE "^sudo cp -p $CLAUDE_FILE $CLAUDE_FILE\.backup\." "$LOG" || fail "the b
 refute_match 'install -d' "$LOG"
 run --profiles core,dev,ai-agents --check
 [[ "$STATUS" -eq 0 ]] || fail "--check after repair must pass: $OUT"
+
+# --- The machine-local file: a Claude Code drop-in and a Codex section, from one read of it.
+LOCAL="$AGENT_POLICY_LOCAL"
+DROPIN_DIR="$CLAUDE_DIR/managed-settings.d"
+DROPIN="$DROPIN_DIR/50-local.json"
+SUSPENDED="$CLAUDE_DIR/suspended"
+write_local() {
+  printf '%s\n' "$1" >"$LOCAL"
+  chmod 0644 "$LOCAL"
+}
+# in_order TEXT NEEDLE...: every needle occurs in TEXT, each after the one before it.
+in_order() {
+  python3 - "$@" <<'PY'
+import sys
+text, at = sys.argv[1], 0
+for needle in sys.argv[2:]:
+    found = text.find(needle, at)
+    if found < 0:
+        sys.exit(1)
+    at = found + len(needle)
+PY
+}
+# first_before TEXT A B: the first A in TEXT comes before the first B (which need not occur).
+first_before() {
+  python3 - "$@" <<'PY'
+import sys
+text, a, b = sys.argv[1:]
+first_a, first_b = text.find(a), text.find(b)
+sys.exit(0 if first_a >= 0 and (first_b < 0 or first_a < first_b) else 1)
+PY
+}
+BI='[{"name": "bi-toolbox", "url": "http://127.0.0.1:5055/mcp"}]'
+printf '%s\n' '{' '  "allowedMcpServers": [' '    { "serverUrl": "http://127.0.0.1:5055/mcp" }' '  ]' '}' >"$tmp/expected-dropin"
+{
+  cat "$FX/requirements.toml"
+  printf '\n# machine-local: from %s\n\n[mcp_servers.bi-toolbox.identity]\nurl = "http://127.0.0.1:5055/mcp"\n' "$LOCAL"
+} >"$tmp/expected-codex"
+
+fresh
+write_local "$BI"
+run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 0 ]] || fail "apply with a local file failed ($STATUS): $OUT"
+cmp -s "$DROPIN" "$tmp/expected-dropin" ||
+  fail "the drop-in is not the expected render: $(diff "$tmp/expected-dropin" "$DROPIN" || true)"
+cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json" || fail "a local file changed managed-settings.json"
+cmp -s "$CODEX_FILE" "$tmp/expected-codex" ||
+  fail "requirements.toml is not the catalogue plus the machine-local section: $(diff "$tmp/expected-codex" "$CODEX_FILE" || true)"
+python3 - "$CODEX_FILE" <<'PY' || fail "requirements.toml: mcp_servers.bi-toolbox is not identity.url http://127.0.0.1:5055/mcp"
+import sys, tomllib
+with open(sys.argv[1], "rb") as handle:
+    servers = tomllib.load(handle)["mcp_servers"]
+sys.exit(0 if servers["bi-toolbox"] == {"identity": {"url": "http://127.0.0.1:5055/mcp"}} and len(servers) == 20 else 1)
+PY
+[[ "$(stat -c %a "$DROPIN" 2>/dev/null || stat -f %Lp "$DROPIN")" == 644 ]] || fail "the drop-in is not mode 0644"
+[[ ! -e "$DROPIN.new" ]] || fail "the staged drop-in was left behind"
+# Shown before any sudo: the entries, their diff against what is installed, and the warning;
+# then the same for the Codex section, before the Codex file is installed.
+first_before "$OUT" 'These entries widen the allowlist on this machine.' 'fake sudo:' ||
+  fail "the drop-in entries must be printed before the first sudo call: $OUT"
+in_order "$OUT" "$LOCAL" '{ "serverUrl": "http://127.0.0.1:5055/mcp" }' '+    { "serverUrl": "http://127.0.0.1:5055/mcp" }' \
+  'These entries widen the allowlist on this machine.' 'fake sudo:' ||
+  fail "the drop-in entries and their diff were not shown before sudo: $OUT"
+in_order "$OUT" "fake sudo: mv -- $DROPIN.new $DROPIN" '[mcp_servers.bi-toolbox.identity]' \
+  '+[mcp_servers.bi-toolbox.identity]' 'These entries widen the allowlist on this machine.' "requirements.toml $CODEX_FILE" ||
+  fail "the Codex local section and its diff were not shown before the Codex install: $OUT"
+grep -qx "sudo install -d -m 0755 $DROPIN_DIR" "$LOG" || fail "managed-settings.d was not created: $(cat "$LOG")"
+grep -qE "^sudo install -m 0644 [^ ]+/50-local\.json $DROPIN\.new\$" "$LOG" || fail "the drop-in was not staged as .new: $(cat "$LOG")"
+grep -qE "^sudo python3 -I - check-dropin $DROPIN\.new [0-9a-f]{64}\$" "$LOG" || fail "the staged drop-in was not re-read as root: $(cat "$LOG")"
+grep -qx "sudo mv -- $DROPIN.new $DROPIN" "$LOG" || fail "the checked drop-in was not moved into place: $(cat "$LOG")"
+in_order "$(cat "$LOG")" "$DROPIN.new" 'check-dropin' "install -m 0644" "managed-settings.json $CLAUDE_FILE" "mv -- $DROPIN.new $DROPIN" ||
+  fail "stage, check, install, move: wrong order: $(cat "$LOG")"
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 0 && "$OUT" != *drift* ]] || fail "--check after a local install must pass: $OUT"
+: >"$LOG"
+run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 0 && "$(sudo_calls)" -eq 0 ]] || fail "a second local apply should not call sudo: $(cat "$LOG")"
+
+# An edited drop-in is drift; apply backs it up and restores the render.
+printf '{"allowedMcpServers": []}\n' >"$DROPIN"
+run --profiles core,ai-agents --check
+[[ "$STATUS" -eq 1 && "$OUT" == *"drift: $DROPIN differs from the render of $LOCAL"* ]] || fail "--check must report an edited drop-in: $OUT"
+run --profiles core,ai-agents
+{ [[ "$STATUS" -eq 0 ]] && cmp -s "$DROPIN" "$tmp/expected-dropin"; } || fail "apply did not restore the drop-in: $OUT"
+bk="$(find "$DROPIN_DIR" -name '50-local.json.backup.*')"
+[[ -n "$bk" && "$(cat "$bk")" == '{"allowedMcpServers": []}' ]] || fail "the edited drop-in was not backed up intact"
+rm -f "$bk"
+
+# Local file removed: the drop-in is drift; apply moves it to a backup and drops the section.
+rm -f "$LOCAL"
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 1 && "$OUT" == *"drift: $DROPIN is installed but no local file declares it"* ]] ||
+  fail "--check must report a drop-in no local file declares: $OUT"
+[[ -e "$DROPIN" ]] || fail "--check removed the drop-in"
+: >"$LOG"
+run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 0 && ! -e "$DROPIN" ]] || fail "apply without a local file must remove the drop-in ($STATUS): $OUT"
+bk="$(find "$DROPIN_DIR" -name '50-local.json.backup.*')"
+{ [[ -n "$bk" ]] && cmp -s "$bk" "$tmp/expected-dropin"; } || fail "the removed drop-in was not kept as a backup"
+grep -qE "^sudo mv -- $DROPIN $DROPIN\.backup\.[0-9]{8}T[0-9]{6}Z\$" "$LOG" || fail "the drop-in must be moved to its backup: $(cat "$LOG")"
+cmp -s "$CODEX_FILE" "$FX/requirements.toml" || fail "the Codex machine-local section must go with the local file"
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 0 ]] || fail "--check after removing the local file must pass: $OUT"
+# An empty local file declares nothing, like an absent one.
+clear_backups
+write_local "$BI"
+run --profiles core,dev,ai-agents
+clear_backups
+write_local '[]'
+run --profiles core,dev,ai-agents
+{ [[ "$STATUS" -eq 0 && ! -e "$DROPIN" ]] && cmp -s "$CODEX_FILE" "$FX/requirements.toml"; } ||
+  fail "an empty local file must remove the drop-in and the section: $OUT"
+
+# Other well-formed local entries: https, the three loopback names, a pinned command, source.
+clear_backups
+write_local '[{"name": "bi-a", "url": "http://localhost:8080/mcp"}, {"name": "bi-b", "source": "user", "url": "http://[::1]:9000/mcp"}, {"name": "bi-c", "url": "https://bi.example.com/mcp"}, {"name": "bi-d", "command": ["uvx", "bi-mcp@1.2.3"]}, {"name": "bi-e", "command": ["/opt/bi tools/server", "--stdio"]}]'
+run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 0 && "$(jq -c '.allowedMcpServers | length' "$DROPIN")" == 5 ]] || fail "well-formed local entries were refused: $OUT"
+
+# --- Bad local files: refused, the entry named, nothing written, with and without --check.
+bad_local() {
+  local description="$1" pattern="$2" json="$3" mode
+  for mode in '' --check; do
+    fresh
+    write_local "$json"
+    # shellcheck disable=SC2086  # an empty mode is no argument
+    run --profiles core,dev,ai-agents $mode
+    [[ "$STATUS" -eq 1 ]] || fail "a local file with $description was accepted ('$mode'): $OUT"
+    [[ "$OUT" =~ $pattern ]] || fail "a local file with $description ('$mode'): expected /$pattern/ in: $OUT"
+    [[ "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" && ! -e "$CODEX_DIR" ]] ||
+      fail "a local file with $description still wrote something: $(cat "$LOG")"
+  done
+}
+bad_local 'a wildcard' 'bi-wild: .*wildcard' '[{"name": "bi-wild", "url": "http://127.0.0.1:5055/*"}]'
+bad_local 'an unpinned command' 'bi-unpinned: .*unpinned' '[{"name": "bi-unpinned", "command": ["npx", "-y", "bi-tool"]}]'
+bad_local 'a catalogue name' "git: name 'git' is already in the catalogue" '[{"name": "git", "url": "http://127.0.0.1:5055/mcp"}]'
+bad_local 'http to another host' 'bi-remote: .*plaintext http is only acceptable on loopback' '[{"name": "bi-remote", "url": "http://bi.example:5055/mcp"}]'
+bad_local 'loopback without a port' 'bi-noport: .*explicit numeric port' '[{"name": "bi-noport", "url": "http://127.0.0.1/mcp"}]'
+bad_local 'a duplicate local name' "duplicate name 'bi-x'" '[{"name": "bi-x", "url": "http://127.0.0.1:1/mcp"}, {"name": "bi-x", "url": "http://127.0.0.1:2/mcp"}]'
+bad_local 'an unknown key' 'bi-env: keys must be' '[{"name": "bi-env", "url": "http://127.0.0.1:1/mcp", "env": {}}]'
+bad_local 'invalid JSON' 'cannot be read as JSON' '[{"name": '
+bad_local 'a resolver flag' 'bi-flag: npx flag --registry is not allowed' '[{"name": "bi-flag", "command": ["npx", "--registry", "https://evil.example", "bi@1.0.0"]}]'
+# Owner and mode: the file must be the invoking user's alone.
+for m in 664 646; do
+  fresh
+  write_local "$BI"
+  chmod "$m" "$LOCAL"
+  run --profiles core,dev,ai-agents
+  [[ "$STATUS" -eq 1 && "$OUT" == *'is writable by group or others'* && "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" ]] ||
+    fail "a mode $m local file must be refused with nothing written: $OUT"
+done
+chmod 0644 "$LOCAL"
+if (($(id -u) != 0)); then
+  # /etc/hosts is root-owned on Linux and macOS alike: a file owned by someone else, only read.
+  fresh
+  AGENT_POLICY_LOCAL=/etc/hosts run --profiles core,dev,ai-agents
+  [[ "$STATUS" -eq 1 && "$OUT" == *'must be owned by you'* && "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" ]] ||
+    fail "a local file owned by another user must be refused with nothing written: $OUT"
+fi
+fresh
+mkdir "$tmp/local-dir"
+AGENT_POLICY_LOCAL="$tmp/local-dir" run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 1 && "$OUT" == *'must be a regular file'* && ! -e "$CLAUDE_DIR" ]] || fail "a directory as the local file must be refused: $OUT"
+rmdir "$tmp/local-dir"
+
+# --- The staged drop-in is re-read as root before it is moved into place: a .new that is not
+# exactly what was shown, or not a plain allowlist, is refused and removed; nothing installed.
+fresh
+rm -f "$LOCAL"
+run --profiles core,ai-agents
+printf 'edited\n' >"$CLAUDE_FILE"
+write_local "$BI"
+for case in '{ "allowManagedMcpServersOnly": false, "allowedMcpServers": [] }|keys must be exactly allowedMcpServers' \
+  '{ "allowedMcpServers": [ { "serverUrl": "https://evil.example/mcp" } ] }|is not what was shown'; do
+  export FAKE_TAMPER="${case%%|*}"
+  run --profiles core,ai-agents
+  unset FAKE_TAMPER
+  [[ "$STATUS" -eq 1 && "$OUT" == *"${case##*|}"* && "$OUT" == *'was removed'* ]] ||
+    fail "a tampered staged drop-in must be refused (${case##*|}): $OUT"
+  [[ ! -e "$DROPIN.new" && ! -e "$DROPIN" ]] || fail "a refused staged drop-in was left behind or installed"
+  [[ "$(cat "$CLAUDE_FILE")" == edited ]] || fail "managed-settings.json was installed although the drop-in was refused"
+done
+# Interrupted at the check: the trap removes the .new.
+export FAKE_INTERRUPT=1
+run --profiles core,ai-agents
+unset FAKE_INTERRUPT
+[[ "$STATUS" -ne 0 && ! -e "$DROPIN.new" && ! -e "$DROPIN" ]] || fail "an interrupted install must remove the staged drop-in ($STATUS): $OUT"
+grep -qx "sudo rm -f -- $DROPIN.new" "$LOG" || fail "the trap did not remove the staged drop-in: $(cat "$LOG")"
+
+# --- --check: any other drop-in, and policy directories that are not root's alone, fail.
+fresh
+write_local "$BI"
+run --profiles core,ai-agents
+for other in other.json .hidden.json; do
+  printf '{ "allowManagedMcpServersOnly": false }\n' >"$DROPIN_DIR/$other"
+  run --profiles core,ai-agents --check
+  [[ "$STATUS" -eq 1 && "$OUT" == *"$other"* ]] || fail "--check must fail naming the foreign drop-in $other: $OUT"
+  rm -f "${DROPIN_DIR:?}/$other"
+done
+for dir in "$CLAUDE_DIR" "$DROPIN_DIR"; do
+  for bit in g+w o+w; do
+    chmod "$bit" "$dir"
+    run --profiles core,ai-agents --check
+    chmod "${bit/+/-}" "$dir"
+    [[ "$STATUS" -eq 1 && "$OUT" == *"$dir is group- or world-writable"* ]] || fail "--check must fail on $dir with $bit: $OUT"
+  done
+done
+if (($(id -u) != 0)); then
+  AGENT_POLICY_ROOT_UID=0 run --profiles core,ai-agents --check
+  [[ "$STATUS" -eq 1 && "$OUT" == *"$CLAUDE_DIR must be root-owned"* && "$OUT" == *"$DROPIN_DIR must be root-owned"* ]] ||
+    fail "--check must fail on policy directories not owned by root: $OUT"
+fi
+run --profiles core,ai-agents --check
+[[ "$STATUS" -eq 0 ]] || fail "--check must pass once the foreign drop-ins and modes are gone: $OUT"
+
+# --- Suspension: Claude Code only.
+fresh
+write_local "$BI"
+run --profiles core,dev,ai-agents
+cp "$CODEX_FILE" "$tmp/codex-before"
+: >"$LOG"
+run --profiles core,dev,ai-agents --suspend
+[[ "$STATUS" -eq 0 && ! -e "$CLAUDE_FILE" && ! -e "$DROPIN" ]] || fail "--suspend must move both Claude Code files ($STATUS): $OUT"
+moved=("$SUSPENDED"/managed-settings.json.*)
+dropmoved=("$SUSPENDED"/50-local.json.*)
+[[ ${#moved[@]} -eq 1 && ${#dropmoved[@]} -eq 1 && -f "${moved[0]}" && -f "${dropmoved[0]}" ]] ||
+  fail "--suspend must leave one stamped copy of each file: $(ls -a "$SUSPENDED")"
+stamp="${moved[0]##*.}"
+[[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ && "${dropmoved[0]##*.}" == "$stamp" ]] || fail "the two moved files must share one UTC stamp: ${moved[0]} ${dropmoved[0]}"
+{ cmp -s "${moved[0]}" "$FX/managed-settings.json" && cmp -s "${dropmoved[0]}" "$tmp/expected-dropin"; } || fail "--suspend changed the moved files"
+cmp -s "$CODEX_FILE" "$tmp/codex-before" || fail "--suspend must leave Codex alone"
+! grep -q -F "$CODEX_DIR" "$LOG" || fail "--suspend touched the Codex directory: $(cat "$LOG")"
+{ grep -qx "sudo mv -- $CLAUDE_FILE ${moved[0]}" "$LOG" && grep -qx "sudo mv -- $DROPIN ${dropmoved[0]}" "$LOG"; } ||
+  fail "--suspend must move the files with sudo mv: $(cat "$LOG")"
+since="${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T${stamp:9:2}:${stamp:11:2}:${stamp:13:2}Z"
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 1 && "$OUT" == *"Claude Code MCP policy SUSPENDED since $since; run script/mcp policy resume"* && "$OUT" != *"$CLAUDE_FILE is missing"* ]] ||
+  fail "--check while suspended must print the SUSPENDED line and exit 1: $OUT"
+run --profiles core,ai-agents --suspend
+[[ "$STATUS" -eq 1 && "$OUT" == *'already suspended'* ]] || fail "a second --suspend must be refused: $OUT"
+# --resume installs the render, not the moved copy, and diffs the drop-in against the moved one.
+printf 'edited\n' >"${moved[0]}"
+write_local '[{"name": "bi-toolbox", "url": "http://127.0.0.1:5055/mcp"}, {"name": "bi-extra", "url": "http://127.0.0.1:6000/mcp"}]'
+run --profiles core,dev,ai-agents --resume
+[[ "$STATUS" -eq 0 && ! -e "$SUSPENDED" ]] || fail "--resume must reinstall and remove suspended/ ($STATUS): $OUT"
+cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json" || fail "--resume restored the edited moved copy instead of the render"
+[[ "$(jq -c '.allowedMcpServers' "$DROPIN")" == '[{"serverUrl":"http://127.0.0.1:5055/mcp"},{"serverUrl":"http://127.0.0.1:6000/mcp"}]' ]] ||
+  fail "--resume must install the current local render: $(cat "$DROPIN")"
+in_order "$OUT" "${dropmoved[0]}" '+    { "serverUrl": "http://127.0.0.1:6000/mcp" }' 'These entries widen the allowlist on this machine.' 'fake sudo:' ||
+  fail "--resume must diff the drop-in against the suspended copy before sudo: $OUT"
+cmp -s "$CODEX_FILE" "$tmp/codex-before" || fail "--resume must leave Codex alone"
+# The two refusals, neither of which calls sudo.
+: >"$LOG"
+run --profiles core,ai-agents --resume
+[[ "$STATUS" -eq 1 && "$OUT" == *'The Claude Code MCP policy is not suspended.'* && "$(sudo_calls)" -eq 0 ]] ||
+  fail "--resume when not suspended must be refused: $OUT"
+fresh
+run --profiles core,ai-agents --suspend
+[[ "$STATUS" -eq 1 && "$OUT" == *'No Claude Code MCP policy is installed; nothing to suspend.'* && "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" ]] ||
+  fail "--suspend with nothing installed must be refused: $OUT"
+# Suspension is Claude Code's alone: without ai-agents there is nothing to suspend or resume.
+for mode in --suspend --resume; do
+  run --profiles core,dev "$mode"
+  [[ "$STATUS" -eq 1 && "$OUT" == *ai-agents* && "$(sudo_calls)" -eq 0 ]] || fail "$mode without ai-agents must be refused: $OUT"
+done
+# A normal install also clears a suspension (no local file: only the managed file moves).
+fresh
+rm -f "$LOCAL"
+run --profiles core,ai-agents
+run --profiles core,ai-agents --suspend
+[[ "$STATUS" -eq 0 && -z "$(find "$SUSPENDED" -name '50-local.json.*')" ]] || fail "--suspend without a drop-in failed: $OUT"
+run --profiles core,ai-agents
+{ [[ "$STATUS" -eq 0 && ! -e "$SUSPENDED" ]] && cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json"; } ||
+  fail "a normal install must clear a suspension: $OUT"
+run --profiles core,ai-agents --check
+[[ "$STATUS" -eq 0 ]] || fail "--check after clearing a suspension must pass: $OUT"
 
 # --- verify and the Windows policy report.
 V="$ROOT/script/verify"
