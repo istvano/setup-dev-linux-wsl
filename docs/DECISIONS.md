@@ -697,7 +697,7 @@ verify that fails when no NVIDIA GPU is present.
 
 ## ADR-021: test-install runs in a throwaway machine
 
-Status: accepted, 2026-11-30. Closes the `test-install` half of L6. Design:
+Status: accepted, 2026-11-30; hardware acceptance passed 2026-12-02 (setup-dev-win test-vm, TASKS L6). Closes the `test-install` half of L6. Design:
 `docs/superpowers/specs/2026-11-30-test-vm-design.md` (shared with setup-dev-win).
 
 **Context.** Nothing proved that a first install works from nothing. `./bootstrap` changes
