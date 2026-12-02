@@ -109,7 +109,7 @@ write_local() {
 write_claude() { printf '%s\n' "$1" >"$CLAUDE_CONFIG_FILE"; }
 write_codex() { printf '%s\n' "$1" >"$CODEX_CONFIG_FILE"; }
 calls() { # claude|codex: what the fake CLI was asked to do
-  [[ -f "$FAKE_DIR/$1.log" ]] && cat "$FAKE_DIR/$1.log" || true
+  if [[ -f "$FAKE_DIR/$1.log" ]]; then cat "$FAKE_DIR/$1.log"; fi
 }
 reset_agents() { rm -f "${FAKE_DIR:?}"/*.log "${FAKE_DIR:?}"/*.argv; }
 reset_policy() { rm -rf "${TMP:?}/etc" "${TMP:?}/local"; }
