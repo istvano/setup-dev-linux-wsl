@@ -919,7 +919,7 @@ a newer pin (the proxy is the thing being removed); pinning v1 (Atlassian retire
 
 ## ADR-024: llm-relay serves containers through the Docker gateways
 
-Status: accepted, 2026-12-01; operator acceptance pending (TASKS W7a). Amends ADR-013 (the relay no longer listens on
+Status: accepted, 2026-12-01; operator acceptance passed 2026-12-02 (TASKS W7a). Amends ADR-013 (the relay no longer listens on
 `127.0.0.1` alone). Design: `docs/superpowers/specs/2026-12-01-llm-relay-containers-design.md`.
 
 A container's `127.0.0.1` is its own, so the loopback relay of ADR-013 is invisible to a
