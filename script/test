@@ -21,6 +21,7 @@ TESTS=(
   gpu-check
   test-install
   agent-policy
+  mcp
   render-brewfile
   homebrew
   chezmoi-templates

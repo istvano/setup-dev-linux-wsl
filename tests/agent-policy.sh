@@ -41,7 +41,11 @@ expected='{"name":"context7","source":"user","command":["npx","-y","@upstash/con
 {"name":"google-slides","source":"connector","url":"https://slidesmcp.googleapis.com/mcp/v1"}
 {"name":"excalidraw","source":"connector","url":"https://mcp.excalidraw.com/mcp"}
 {"name":"claude-docs","source":"connector","url":"https://api.anthropic.com/v1/pages/mcp"}'
-[[ "$(jq -c '.[]' "$CATALOGUE")" == "$expected" ]] ||
+# Compared with the versions masked: `script/mcp repin` moves a pin (and the golden files with
+# it), and this test must keep passing afterwards. The names, sources, commands and URLs are
+# what is fixed here; whether a pin is current is script/update-report's question.
+mask_pins() { sed -E 's/@[0-9][0-9A-Za-z.+!_-]*"/@VERSION"/g'; }
+[[ "$(jq -c '.[]' "$CATALOGUE" | mask_pins)" == "$(mask_pins <<<"$expected")" ]] ||
   fail "mcp/catalogue.json is not the Mac's nineteen entries in order: $(jq -c '.[]' "$CATALOGUE")"
 refute_match '@(latest|next|beta|canary|\*)"' "$CATALOGUE"
 refute_match 'serverName' "$CATALOGUE"

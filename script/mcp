@@ -1,0 +1,564 @@
+#!/usr/bin/env bash
+# The MCP command: the policy, and the servers it admits.
+#
+#   mcp list              the catalogue and the local file, and what Claude Code and Codex have registered
+#   mcp install NAME...   register user-source servers with Claude Code and Codex (--all for every one)
+#   mcp versions          each pin against the latest release in npm or PyPI; read-only
+#   mcp repin NAME...     move a catalogue pin to the latest release (--all, --dry-run)
+#   mcp policy apply      install the declared policy (script/agent-policy)
+#   mcp policy diff       each declared render against what is installed
+#   mcp policy verify     non-zero when drifted, missing or suspended
+#   mcp policy suspend    move Claude Code's policy aside so it loads any MCP server
+#   mcp policy resume     reinstall Claude Code's policy after a suspension
+#
+# mcp/catalogue.json is the source of truth; script/agent-policy renders it for Claude Code
+# (/etc/claude-code/managed-settings.json) and Codex (/etc/codex/requirements.toml) and is the
+# only thing that writes there, so every `policy` subcommand is that script with the profiles
+# chezmoi recorded (as script/verify reads them). Servers that belong to this machine alone
+# live in the machine-local file (see script/agent-policy) and are installed as a drop-in.
+#
+# `install` registers a server with an agent only when that agent's INSTALLED policy already
+# allows it, by content, so it never registers what the policy would then refuse to run. It
+# targets Claude Code when the ai-agents profile is selected and Codex when dev is, the same
+# rule script/agent-policy applies, and skips a targeted agent whose CLI is not installed.
+#
+# `repin` rewrites only the version in the catalogue and in the two golden files under
+# tests/fixtures/agent-policy (the renders tests/agent-policy.sh compares byte for byte), then
+# runs that test; any failure, and Ctrl-C, puts all three files back as they were. It never
+# commits, and setup-dev-mac and setup-dev-win keep their own copies of the catalogue.
+set -Eeuo pipefail
+IFS=$'\n\t'
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+
+require_bash5
+
+# The same overrides script/agent-policy has, so a test points both at one scratch tree.
+CATALOGUE="${AGENT_POLICY_CATALOGUE:-$ROOT/mcp/catalogue.json}"
+LOCAL_FILE="${AGENT_POLICY_LOCAL:-${XDG_CONFIG_HOME:-$HOME/.config}/setup-dev-linux-wsl/mcp-local.json}"
+CLAUDE_DIR="${AGENT_POLICY_CLAUDE_DIR:-/etc/claude-code}"
+CLAUDE_FILE="$CLAUDE_DIR/managed-settings.json"
+DROPIN="$CLAUDE_DIR/managed-settings.d/50-local.json"
+SUSPENDED_DIR="$CLAUDE_DIR/suspended"
+CODEX_FILE="${AGENT_POLICY_CODEX_DIR:-/etc/codex}/requirements.toml"
+CLAUDE_CONFIG="${CLAUDE_CONFIG_FILE:-$HOME/.claude.json}"
+CODEX_CONFIG="${CODEX_CONFIG_FILE:-$HOME/.codex/config.toml}"
+POLICY="$ROOT/script/agent-policy"
+HELPER="$ROOT/script/lib/mcp_catalogue.py"
+GOLDEN_DIR="$ROOT/tests/fixtures/agent-policy"
+GOLDENS=("$GOLDEN_DIR/managed-settings.json" "$GOLDEN_DIR/requirements.toml")
+
+WORK=""
+cleanup() {
+  [[ -z "$WORK" ]] || rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+usage() {
+  cat <<'USAGE'
+Usage: script/mcp <command>
+
+Commands:
+  list                         the catalogue and local servers, and whether each is registered
+                               (REGISTERED is <Claude Code>/<Codex>: yes, differs or no)
+  install NAME...|--all        register user-source servers with Claude Code and Codex
+  versions                     compare each pin with the latest release (no changes)
+  repin NAME...|--all [--dry-run]
+                               rewrite catalogue pins to the latest release; never commits
+  policy apply | diff | verify | suspend | resume
+USAGE
+}
+
+policy_usage() {
+  cat <<'USAGE'
+Usage: script/mcp policy <apply|verify|diff|suspend|resume>
+
+  apply     install the declared policy and the machine-local drop-in; clears a suspension
+  verify    non-zero when the policy is missing, drifted or suspended
+  diff      show each declared render against what is installed (changes nothing)
+  suspend   move Claude Code's policy aside; Claude Code then loads any MCP server
+  resume    reinstall Claude Code's policy after a suspension
+USAGE
+}
+
+# The profiles chezmoi recorded, as script/verify reads them. Sets PROFILES; called directly,
+# never inside $(...), so a failure here ends the command.
+PROFILES=""
+get_profiles() {
+  PROFILES="$(chezmoi_data '.profiles | join ","')" ||
+    die "Cannot read the profiles from chezmoi ($(chezmoi_config_path)); run ./bootstrap apply first."
+  [[ -n "$PROFILES" ]] || die "chezmoi records no profiles; run ./bootstrap apply first."
+}
+
+# --- policy -------------------------------------------------------------------------------
+
+# Print the diff of an installed file against the declared render, or say that they match.
+compare_render() {
+  local installed="$1" declared="$2" left="$1"
+  [[ -e "$installed" ]] || left=/dev/null
+  if diff -u --label "$installed (installed)" --label "$installed (declared)" "$left" "$declared"; then
+    success "$installed matches the declared render."
+  else
+    log "$installed differs from the declared render (- installed, + declared)."
+  fi
+}
+
+do_diff() {
+  get_profiles
+  [[ ! -d "$SUSPENDED_DIR" ]] ||
+    warn "Claude Code's MCP policy is suspended ($SUSPENDED_DIR); run script/mcp policy resume."
+  # The renders come from script/agent-policy itself, installed into a scratch tree by a
+  # stand-in for sudo that runs the command as you, so nothing here can drift from what
+  # `policy apply` writes and nothing on the machine changes.
+  WORK="$(mktemp -d)"
+  mkdir -p "$WORK/bin"
+  printf '#!/usr/bin/env bash\nexec "$@"\n' >"$WORK/bin/sudo"
+  chmod +x "$WORK/bin/sudo"
+  PATH="$WORK/bin:$PATH" AGENT_POLICY_CLAUDE_DIR="$WORK/claude-code" AGENT_POLICY_CODEX_DIR="$WORK/codex" \
+    "$POLICY" --profiles "$PROFILES" >/dev/null || die "Could not render the policy; nothing to compare."
+  if [[ ",$PROFILES," == *,ai-agents,* ]]; then
+    compare_render "$CLAUDE_FILE" "$WORK/claude-code/managed-settings.json"
+    if [[ -e "$WORK/claude-code/managed-settings.d/50-local.json" ]]; then
+      compare_render "$DROPIN" "$WORK/claude-code/managed-settings.d/50-local.json"
+    elif [[ -e "$DROPIN" ]]; then
+      log "$DROPIN is installed but no local file declares it ($LOCAL_FILE)."
+    fi
+  fi
+  if [[ ",$PROFILES," == *,dev,* ]]; then
+    compare_render "$CODEX_FILE" "$WORK/codex/requirements.toml"
+  fi
+}
+
+policy_main() {
+  local sub="${1:-}"
+  case "$sub" in
+    apply)
+      get_profiles
+      "$POLICY" --profiles "$PROFILES"
+      ;;
+    verify)
+      get_profiles
+      "$POLICY" --profiles "$PROFILES" --check
+      ;;
+    suspend)
+      get_profiles
+      "$POLICY" --profiles "$PROFILES" --suspend
+      ;;
+    resume)
+      get_profiles
+      "$POLICY" --profiles "$PROFILES" --resume
+      ;;
+    diff) do_diff ;;
+    --help | -h) policy_usage ;;
+    *)
+      policy_usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+# --- list, install, versions, repin -------------------------------------------------------
+
+# Every entry as TSV (name, source, kind, entry, registry, package, version, origin): the
+# catalogue first, then the local file. Sets ROWS; called directly, never inside $(...), so a
+# failed read stops the command.
+ROWS=""
+load_rows() {
+  ROWS="$(python3 "$HELPER" rows "$CATALOGUE")" || die "Could not read the catalogue: $CATALOGUE"
+  local local_rows
+  local_rows="$(python3 "$HELPER" rows "$LOCAL_FILE" --local --reserved "$CATALOGUE")" ||
+    die "The local MCP file was refused: $LOCAL_FILE"
+  [[ -z "$local_rows" ]] || ROWS+=$'\n'"$local_rows"
+}
+
+# Sets ROW_* from the row for NAME; dies when there is none.
+ROW_NAME="" ROW_SOURCE="" ROW_KIND="" ROW_ENTRY="" ROW_REGISTRY="" ROW_PACKAGE="" ROW_VERSION="" ROW_ORIGIN=""
+find_row() {
+  local want="$1" line found=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "${line%%$'\t'*}" == "$want" ]]; then
+      found="$line"
+      break
+    fi
+  done <<<"$ROWS"
+  [[ -n "$found" ]] || die "Unknown MCP server: $want"
+  IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$found"
+}
+
+# The file that declares an entry: the catalogue, or for origin local the local file.
+declared_in() {
+  [[ "$1" != local ]] || {
+    printf '%s\n' "$LOCAL_FILE"
+    return 0
+  }
+  printf '%s\n' "$CATALOGUE"
+}
+
+# yes | differs | no: is NAME registered with AGENT (claude or codex) as declared? The
+# comparison is made on argument lists in the helper, never on a space-joined string.
+registration_state() {
+  local agent="$1" name="$2" origin="$3" config source state
+  local -a local_flag=()
+  config="$CLAUDE_CONFIG"
+  [[ "$agent" == claude ]] || config="$CODEX_CONFIG"
+  source="$(declared_in "$origin")"
+  [[ "$origin" != local ]] || local_flag=(--local)
+  state="$(python3 "$HELPER" registration "$agent" "$config" "$source" "$name" ${local_flag[@]+"${local_flag[@]}"})" ||
+    die "Could not compare the $agent registration of $name."
+  printf '%s\n' "$state"
+}
+
+do_list() {
+  load_rows
+  printf 'NAME\tSOURCE\tORIGIN\tENTRY\tREGISTERED\n'
+  local line state claude_state codex_state
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+    state="-"
+    if [[ "$ROW_SOURCE" == user ]]; then
+      claude_state="$(registration_state claude "$ROW_NAME" "$ROW_ORIGIN")"
+      codex_state="$(registration_state codex "$ROW_NAME" "$ROW_ORIGIN")"
+      state="$claude_state/$codex_state"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$ROW_NAME" "$ROW_SOURCE" "$ROW_ORIGIN" "$ROW_ENTRY" "$state"
+  done <<<"$ROWS"
+}
+
+# The names a command was asked about: the arguments, or with --all every user-source entry
+# (restricted to catalogue entries with a pin when only_pinned is 1). Fills NAMES.
+NAMES=()
+select_names() {
+  local only_pinned="$1"
+  shift
+  NAMES=()
+  local all=0 arg line
+  for arg in "$@"; do
+    case "$arg" in
+      --all) all=1 ;;
+      -*) die "Unknown option: $arg" ;;
+      *) NAMES+=("$arg") ;;
+    esac
+  done
+  if ((all)); then
+    ((${#NAMES[@]} == 0)) || die "Give either names or --all, not both."
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+      [[ "$ROW_SOURCE" == user ]] || continue
+      if ((only_pinned)); then
+        [[ "$ROW_ORIGIN" == catalogue && "$ROW_REGISTRY" != - ]] || continue
+      fi
+      NAMES+=("$ROW_NAME")
+    done <<<"$ROWS"
+  fi
+  ((${#NAMES[@]} > 0)) || die "Name at least one MCP server, or use --all."
+}
+
+# Is the entry in AGENT's installed policy, by content? Claude Code's catalogue entries are
+# in the managed file and its local ones in the drop-in; Codex has both in requirements.toml.
+installed_policy_has() {
+  local agent="$1" name="$2" origin="$3" installed source
+  local -a local_flag=()
+  if [[ "$agent" == claude && "$origin" == local ]]; then
+    installed="$DROPIN"
+  elif [[ "$agent" == claude ]]; then
+    installed="$CLAUDE_FILE"
+  else
+    installed="$CODEX_FILE"
+  fi
+  source="$(declared_in "$origin")"
+  [[ "$origin" != local ]] || local_flag=(--local)
+  [[ -f "$installed" ]] || return 1
+  python3 "$HELPER" in-policy "$agent" "$installed" "$source" "$name" ${local_flag[@]+"${local_flag[@]}"}
+}
+
+# Register NAME (the row loaded by find_row) with one agent. COMMAND holds the argument list.
+COMMAND=()
+register_with() {
+  local agent="$1" label="$2" name="$3" state
+  state="$(registration_state "$agent" "$name" "$ROW_ORIGIN")"
+  if [[ "$state" == yes ]]; then
+    log "$name is already registered with $label."
+    return 0
+  fi
+  if [[ "$state" == differs ]]; then
+    log "$name is registered differently with $label; replacing it."
+    if [[ "$agent" == claude ]]; then
+      claude mcp remove -s user "$name"
+    else
+      codex mcp remove "$name"
+    fi
+  fi
+  if [[ "$agent" == claude && "$ROW_KIND" == url ]]; then
+    claude mcp add --transport http -s user "$name" "$ROW_ENTRY"
+  elif [[ "$agent" == claude ]]; then
+    claude mcp add -s user "$name" -- "${COMMAND[@]}"
+  elif [[ "$ROW_KIND" == url ]]; then
+    codex mcp add "$name" --url "$ROW_ENTRY"
+  else
+    codex mcp add "$name" -- "${COMMAND[@]}"
+  fi
+  success "Registered $name with $label."
+}
+
+do_install() {
+  load_rows
+  # Check every name before registering any, so a refusal leaves nothing half done.
+  select_names 0 "$@"
+  get_profiles
+  local -a agents=()
+  [[ ",$PROFILES," != *,ai-agents,* ]] || agents+=(claude)
+  [[ ",$PROFILES," != *,dev,* ]] || agents+=(codex)
+  ((${#agents[@]} > 0)) ||
+    die "Neither ai-agents (Claude Code) nor dev (Codex) is selected; there is nothing to register with."
+  local name agent
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    case "$ROW_SOURCE" in
+      connector) die "$name is brought by claude.ai; there is nothing to install." ;;
+      plugin) die "$name is brought by its plugin; there is nothing to install." ;;
+      project) die "$name is brought by a project's .mcp.json; there is nothing to install." ;;
+    esac
+    for agent in "${agents[@]}"; do
+      installed_policy_has "$agent" "$name" "$ROW_ORIGIN" ||
+        die "$name is not in the installed policy; run script/mcp policy apply first."
+    done
+  done
+  local -a present=()
+  for agent in "${agents[@]}"; do
+    if command_exists "$agent"; then
+      present+=("$agent")
+    else
+      warn "$agent is not installed; skipping its registration."
+    fi
+  done
+  if ((${#present[@]} == 0)); then
+    if ((${#agents[@]} == 2)); then
+      die "There is nothing to register with: neither the claude nor the codex CLI is installed."
+    fi
+    die "There is nothing to register with: the ${agents[0]} CLI is not installed."
+  fi
+
+  local source arg
+  local -a local_flag=()
+  WORK="$(mktemp -d)"
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    COMMAND=()
+    if [[ "$ROW_KIND" != url ]]; then
+      # One argument per NUL-terminated record, so an argument with a space stays one
+      # argument. Read from a file, not a process substitution, so a failure is seen.
+      source="$(declared_in "$ROW_ORIGIN")"
+      local_flag=()
+      [[ "$ROW_ORIGIN" != local ]] || local_flag=(--local)
+      python3 "$HELPER" command-args "$source" "$name" ${local_flag[@]+"${local_flag[@]}"} >"$WORK/args" ||
+        die "Could not read the command of $name."
+      while IFS= read -r -d '' arg; do
+        COMMAND+=("$arg")
+      done <"$WORK/args"
+    fi
+    for agent in "${present[@]}"; do
+      if [[ "$agent" == claude ]]; then
+        register_with claude "Claude Code" "$name"
+      else
+        register_with codex "Codex" "$name"
+      fi
+    done
+  done
+}
+
+# The latest release of a package, on stdout; non-zero when the registry cannot be reached
+# or does not answer with a version.
+latest_release() {
+  local registry="$1" package="$2" url body
+  case "$registry" in
+    npm) url="https://registry.npmjs.org/$package" ;;
+    pypi) url="https://pypi.org/pypi/$package/json" ;;
+    *) return 1 ;;
+  esac
+  body="$(curl -fsS --max-time 15 "$url" 2>/dev/null)" || return 1
+  python3 "$HELPER" latest-version "$registry" <<<"$body" 2>/dev/null
+}
+
+do_versions() {
+  load_rows
+  local line suffix latest
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+    suffix=""
+    [[ "$ROW_SOURCE" != plugin ]] || suffix=" (pin follows the plugin)"
+    if [[ "$ROW_KIND" == url ]]; then
+      printf 'no pin   %s (url)%s\n' "$ROW_NAME" "$suffix"
+    elif [[ "$ROW_REGISTRY" == - ]]; then
+      printf 'no pin   %s (command)%s\n' "$ROW_NAME" "$suffix"
+    elif ! latest="$(latest_release "$ROW_REGISTRY" "$ROW_PACKAGE")"; then
+      printf 'unknown  %s %s (registry unreachable)%s\n' "$ROW_NAME" "$ROW_VERSION" "$suffix"
+    elif [[ "$latest" == "$ROW_VERSION" ]]; then
+      printf 'current  %s %s%s\n' "$ROW_NAME" "$ROW_VERSION" "$suffix"
+    else
+      printf 'behind   %s %s -> %s%s\n' "$ROW_NAME" "$ROW_VERSION" "$latest" "$suffix"
+    fi
+  done <<<"$ROWS"
+}
+
+# Put the catalogue and the golden files back from the backup in WORK. Each step is checked;
+# non-zero when any file could not be restored.
+REPIN_ACTIVE=0
+repin_restore() {
+  local ok=1 file
+  if ! { cp -p "$WORK/catalogue.json" "$CATALOGUE.restore" && mv "$CATALOGUE.restore" "$CATALOGUE"; }; then
+    ok=0
+  fi
+  for file in "${GOLDENS[@]}"; do
+    if ! { cp -p "$WORK/${file##*/}" "$file.restore" && mv "$file.restore" "$file"; }; then
+      ok=0
+    fi
+  done
+  ((ok))
+}
+
+# Restore, then fail. When a restore fails the backup is kept, not cleaned up, and named.
+repin_rollback() {
+  local message="$1" backup
+  REPIN_ACTIVE=0
+  if repin_restore; then
+    die "$message mcp/catalogue.json and both golden files were restored; nothing was changed."
+  fi
+  backup="$WORK"
+  WORK=""
+  die "$message mcp/catalogue.json and the golden files could not be restored; the originals are in $backup (copy them back by hand: catalogue.json into mcp/, the others into tests/fixtures/agent-policy/)."
+}
+
+# Ctrl-C or TERM while the files are being rewritten restores them before the EXIT trap
+# removes the backup.
+on_interrupt() {
+  trap - INT TERM
+  if ((REPIN_ACTIVE)); then
+    REPIN_ACTIVE=0
+    if repin_restore; then
+      warn "Interrupted. mcp/catalogue.json and both golden files were restored; nothing was changed."
+    else
+      warn "Interrupted. mcp/catalogue.json and the golden files could not be restored; the originals are in $WORK (copy them back by hand)."
+      WORK=""
+    fi
+  fi
+  exit 130
+}
+trap on_interrupt INT TERM
+
+do_repin() {
+  local dry=0 arg
+  local -a args=()
+  for arg in "$@"; do
+    if [[ "$arg" == --dry-run ]]; then
+      dry=1
+    else
+      args+=("$arg")
+    fi
+  done
+  load_rows
+  select_names 1 ${args[@]+"${args[@]}"}
+  local all=0
+  for arg in ${args[@]+"${args[@]}"}; do
+    [[ "$arg" != --all ]] || all=1
+  done
+
+  # Decide everything before editing anything.
+  local name latest
+  local -a changed=() lines=() targets=()
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    [[ "$ROW_ORIGIN" != local ]] || die "$name is machine-local; edit $LOCAL_FILE"
+    [[ "$ROW_SOURCE" != plugin ]] || die "$name's pin follows its plugin"
+    [[ "$ROW_REGISTRY" != - ]] || die "$name has no version to pin"
+    if ! latest="$(latest_release "$ROW_REGISTRY" "$ROW_PACKAGE")"; then
+      if ((all)); then
+        warn "$name: registry unreachable; left as it is."
+        continue
+      fi
+      die "$name: the $ROW_REGISTRY registry could not be reached; nothing was changed."
+    fi
+    if [[ "$latest" == "$ROW_VERSION" ]]; then
+      log "$name is already at $ROW_VERSION."
+      continue
+    fi
+    changed+=("$name")
+    lines+=("  $name $ROW_VERSION -> $latest")
+    targets+=("$latest")
+  done
+
+  if ((${#changed[@]} == 0)); then
+    log "Nothing to repin."
+    return 0
+  fi
+  if ((dry)); then
+    printf 'Would repin:\n'
+    printf '%s\n' "${lines[@]}"
+    log "Dry run: nothing was changed."
+    return 0
+  fi
+
+  # Back all three files up first; any failure from here puts them back byte for byte.
+  local file
+  WORK="$(mktemp -d)"
+  cp -p "$CATALOGUE" "$WORK/catalogue.json"
+  for file in "${GOLDENS[@]}"; do
+    cp -p "$file" "$WORK/${file##*/}"
+  done
+  REPIN_ACTIVE=1
+  local index
+  for index in "${!changed[@]}"; do
+    name="${changed[$index]}"
+    python3 "$HELPER" set-version "$CATALOGUE" "$name" "${targets[$index]}" --also "${GOLDENS[@]}" ||
+      repin_rollback "Could not repin $name."
+  done
+  # The repository's own test compares the script's real renders with the golden files, so a
+  # pin moved in one place and not the other cannot pass.
+  bash "$ROOT/tests/agent-policy.sh" >/dev/null ||
+    repin_rollback "The repinned catalogue failed tests/agent-policy.sh."
+  REPIN_ACTIVE=0
+
+  printf 'Make the same change in setup-dev-mac (mcp/catalogue.json) and setup-dev-win (mcp\\catalogue.json):\n'
+  printf '%s\n' "${lines[@]}"
+  # Joined with printf, not "${changed[*]}": IFS starts with a newline in this script.
+  printf 'Next: commit, then script/mcp policy apply && script/mcp install'
+  printf ' %s' "${changed[@]}"
+  printf '\n'
+}
+
+main() {
+  local cmd="${1:-}"
+  case "$cmd" in
+    policy)
+      shift
+      policy_main "$@"
+      ;;
+    list)
+      shift
+      do_list "$@"
+      ;;
+    install)
+      shift
+      do_install "$@"
+      ;;
+    versions)
+      shift
+      do_versions "$@"
+      ;;
+    repin)
+      shift
+      do_repin "$@"
+      ;;
+    --help | -h) usage ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"
