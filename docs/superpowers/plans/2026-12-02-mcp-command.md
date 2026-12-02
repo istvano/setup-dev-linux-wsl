@@ -164,7 +164,8 @@ setup-dev-mac (branch `mcp-catalogue-local`, later `main`).
 
 - [ ] **Step 1: Write the failing tests:** the `expected` catalogue in `tests/agent-policy.sh`
   is the 19 entries; golden files carry 19 lines / 19 tables; `bad_catalogue` cases: missing
-  `source`, `source: "cli"`, connector with a command, duplicate name, `Bad_Name`; update-report:
+  `source`, `source: "cli"`, connector with a command, duplicate name, `Bad_Name`, the five URL bypasses and
+  the resolver-flag cases of "Hardening ported from setup-dev-mac"; update-report:
   identical catalogues → no divergence; a Mac catalogue whose `playwright` is `@0.0.90` → one
   `only here` and one `only on the Mac` line; reordered → none.
 - [ ] **Step 2:** `bash tests/agent-policy.sh && bash tests/update-report.sh` FAIL.
@@ -190,7 +191,10 @@ setup-dev-mac (branch `mcp-catalogue-local`, later `main`).
   removes it (backup kept); the five bad local files refused with nothing written;
   `--suspend` moves both Claude files with one stamp and leaves Codex alone; `--check` prints
   the SUSPENDED line and exits 1; `--resume` installs the render (moved copy edited first is
-  not restored) and removes `suspended/`; the two refusals.
+  not restored) and removes `suspended/`; the two refusals; a local file owned by another user or
+  group/world-writable is refused; the entries and diff are printed before the fake sudo runs; a
+  `.new` whose bytes differ from what was shown (fake sudo tampers with it) is refused and removed;
+  `--check` fails on a foreign `managed-settings.d/other.json` and on a group-writable directory.
 - [ ] **Step 2:** `bash tests/agent-policy.sh` FAILS.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4:** `./script/test` PASSES.
