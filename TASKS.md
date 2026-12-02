@@ -38,11 +38,13 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
       setup-dev-win's `verify.ps1` shows "OK Claude Code managed policy".
 - [ ] L6 `test-install` (script built in PR #20; acceptance pending setup-dev-win's
       test-vm run): done when `script/test-vm.ps1` (W6) prints PASS; ADR-021.
-- [ ] W7a (both repositories): the LM Studio bridge for containers (ADR-024; built, acceptance
-      pending). Done when, with LM Studio serving and `llm-relay` running in WSL,
+- [x] W7a (both repositories): the LM Studio bridge for containers (ADR-024). Accepted on the
+      `dev` distro, 2026-12-02: `llm-relay` bound `127.0.0.1`, `172.17.0.1` and `172.30.0.1`;
       `docker run --rm --add-host=host.docker.internal:host-gateway curlimages/curl:8.11.1 -s http://host.docker.internal:1234/v1/models`
-      and, from a pod in a k3d cluster on `k3d-lan`,
-      `curl -s http://host.k3d.internal:1234/v1/models` both print the model list.
+      and, from a pod in a k3d cluster on `k3d-lan`, `curl -s http://host.k3d.internal:1234/v1/models`
+      both printed the model list. The pod's first try, seconds after `k3d cluster create`,
+      failed with `Could not resolve host`; `http://172.30.0.1:1234` worked at once and the name
+      resolved once CoreDNS had reloaded (OPERATIONS, "LM Studio from WSL").
 - [ ] W7b (both repositories): the rest of W7, backup and runbooks, `local-llm` profile (spec 8.2).
 
 ## Milestone 1 follow-ups
@@ -124,4 +126,9 @@ Tests and CI:
 - [ ] ADR-023 acceptance, by hand: `./bootstrap apply --target wsl` installs both policy
       files; `claude mcp login atlassian` and `codex mcp login atlassian` both sign in; a
       Codex session lists the Atlassian tools, which shows Codex accepts the plain-string
-      `identity.url`.
+      `identity.url`. Progress, 2026-12-02: the apply installed both files and Codex did not
+      disable `atlassian`; the two sign-ins and the tool listing are still to do.
+- [ ] `script/gpu-setup` passes nvidia-ctk's output through, so every apply prints "Wrote
+      updated config to /etc/docker/daemon.json" and "It is recommended that docker daemon be
+      restarted" even when the file is unchanged and no restart follows (seen 2026-12-02).
+      Show that output only when daemon.json changed or nvidia-ctk failed.

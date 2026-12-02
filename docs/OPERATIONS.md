@@ -605,7 +605,12 @@ network was renamed there, export it before starting `llm-relay`.
 
 - Docker: `docker run --add-host=host.docker.internal:host-gateway ...`, then
   `http://host.docker.internal:1234/v1`.
-- k3d cluster on `k3d-lan`: `http://host.k3d.internal:1234/v1`.
+- k3d cluster on `k3d-lan`: `http://host.k3d.internal:1234/v1`. k3d adds that name to the
+  cluster's CoreDNS host list at creation, and CoreDNS picks it up on its next reload: for up
+  to about a minute after `k3d cluster create`, pods get `Could not resolve host:
+  host.k3d.internal`. Wait and retry; the gateway address (`http://172.30.0.1:1234/v1`)
+  works at once. `kubectl -n kube-system get configmap coredns -o jsonpath='{.data.NodeHosts}'`
+  shows the entry.
 
 Acceptance, with LM Studio serving and `llm-relay` running:
 
