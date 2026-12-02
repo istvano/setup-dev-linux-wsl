@@ -198,7 +198,9 @@ def resolver_scan(command):
 
 def url_problems(url):
     """Problems with one catalogue URL: https only, parsed rather than pattern-matched."""
-    if not url or not url.isprintable() or any(c.isspace() for c in url):
+    if not url:
+        return ["url must be a non-empty string"]
+    if not url.isprintable() or any(c.isspace() for c in url):
         return ["url must not contain whitespace or control characters, got " + repr(url)]
     problems = []
     # Literally, not after urlsplit's lowercasing: the allowlist compares the string as written.
@@ -281,6 +283,8 @@ for index, entry in enumerate(catalogue):
             continue
         if spec_index is None:
             errors.append(f"{where}: {program} invocation names no package")
+        elif any(c.isspace() for c in command[spec_index]):
+            errors.append(f"{where}: {program} package {command[spec_index]!r} must not contain whitespace")
         elif not spec_is_pinned(command[spec_index]):
             errors.append(
                 f"{where}: {program} package {command[spec_index]!r} is unpinned; it needs an explicit version"
@@ -404,7 +408,7 @@ for target in "${targets[@]}"; do
   sudo install -m 0644 "$source_file" "$target"
   log "Wrote $target"
   if [[ "$target" == "$CLAUDE_FILE" ]]; then
-    log "Claude Code now runs only the catalogue's MCP servers; others, plugin servers and any URL not in the catalogue included, are refused. See docs/OPERATIONS.md, \"Agent policy\"."
+    log "Claude Code now runs only the catalogue's MCP servers; others, plugin servers and URLs not in the catalogue included, are refused. See docs/OPERATIONS.md, \"Agent policy\"."
   else
     log "Codex now enables only MCP servers whose table name and identity (executable and args, or URL) match the catalogue; others are disabled. See docs/OPERATIONS.md, \"Agent policy\"."
   fi

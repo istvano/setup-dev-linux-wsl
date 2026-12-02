@@ -223,6 +223,10 @@ bad_catalogue 'a --package naming no value' 'names no value' \
   '[{"name": "foo", "source": "user", "command": ["npx", "--package"]}]'
 bad_catalogue 'a pinned --from with an unpinned spec' 'unpinned' \
   '[{"name": "foo", "source": "user", "command": ["uvx", "--from", "evil@1.0.0", "foo"]}]'
+bad_catalogue 'whitespace in the package spec' 'package .* must not contain whitespace' \
+  '[{"name": "foo", "source": "user", "command": ["npx", "-y", "foo@1.0 --registry=https://evil.example"]}]'
+bad_catalogue 'an empty URL' 'url must be a non-empty string' \
+  '[{"name": "foo", "source": "user", "url": ""}]'
 # The validator still accepts a well-formed catalogue, so the cases above fail for
 # their own reason and not for a broken validator.
 printf '%s\n' '[{"name": "foo", "source": "user", "command": ["npx", "-y", "@scope/foo@1.2.3", "--flag", "--registry", "https://after.spec"]}, {"name": "baz", "source": "user", "command": ["npx", "-q", "--yes", "-p", "bar@2.0.0", "baz@1.0.0"]}, {"name": "qux", "source": "plugin", "command": ["uvx", "--from=qux@3.0", "qux-cli@3.0"]}, {"name": "bar", "source": "user", "url": "https://example.invalid/mcp"}]' >"$tmp/good.json"
@@ -286,7 +290,7 @@ sys.exit(0 if toml == {"mcp_servers": expected} and list(toml["mcp_servers"]) ==
 PY
 refute_match '^[[:space:]]*(identity[[:space:]]*=[[:space:]]*\{[[:space:]]*)?command[[:space:]]*=[[:space:]]*"' "$CODEX_FILE"
 # The first install says what it does to existing servers (Claude and Codex lines).
-[[ "$OUT" == *'Claude Code now runs only the catalogue'"'"'s MCP servers; others, plugin servers and any URL not in the catalogue included, are refused. See docs/OPERATIONS.md, "Agent policy".'* ]] ||
+[[ "$OUT" == *'Claude Code now runs only the catalogue'"'"'s MCP servers; others, plugin servers and URLs not in the catalogue included, are refused. See docs/OPERATIONS.md, "Agent policy".'* ]] ||
   fail "a Claude install must log the effect on existing servers: $OUT"
 [[ "$OUT" == *'Codex now enables only MCP servers whose table name and identity (executable and args, or URL) match the catalogue'* ]] ||
   fail "a Codex install must log the table-name rule: $OUT"
