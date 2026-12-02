@@ -984,24 +984,33 @@ entering a tracked file, and a way to set the policy aside briefly and put it ba
    `localhost` or `[::1]` with an explicit numeric port, and a name must not equal a
    catalogue name. It is untracked. It renders to Claude Code's
    `managed-settings.d/50-local.json` and to a `# machine-local` section of Codex's
-   `requirements.toml`. Absent or empty: nothing local, and a stale drop-in is removed after
-   a backup. Invalid: nothing is installed, exit non-zero, the entry named.
+   `requirements.toml`. Absent or empty: nothing local, and a stale drop-in is moved to its
+   backup. Invalid: nothing is installed, exit non-zero, the entry named.
 3. **Hardened rules, ported from the Mac's final review.** A URL is parsed, not matched: the
    scheme is literally `http` or `https`, no `@` (userinfo), no `*` anywhere, a port empty or
    all digits. A resolver command (npx, uvx) allows before the package spec only `-y`,
    `--yes`, `-q`, `--quiet` and `--package`/`-p`/`--from` with a pinned value, because
    `--with`, `--registry` and the like let a pinned spec run unpinned code. Whitespace inside
-   a spec is refused. The local file is the one input that widens the allowlist as root, so it
-   must be owned by the invoking user and not group- or world-writable, and it is validated
-   and rendered from one read. Before the sudo step the entries it allows are printed with a
-   `diff -u` against the installed drop-in (on resume, the suspended copy). The drop-in is
-   installed as a root-owned `50-local.json.new`, re-read as root, and renamed into place
-   only when it hashes to the bytes shown and is exactly `{"allowedMcpServers": [...]}`;
-   otherwise `.new` is removed. `--check` fails on any other `managed-settings.d/*.json`
-   (each can widen the allowlist or turn `allowManagedMcpServersOnly` off) and on a Claude Code
-   directory that is not root-owned or is group- or world-writable. One Python implementation
-   (`script/lib/mcp_catalogue.py`, and the validator embedded in `script/agent-policy`) serves
-   the catalogue, the local file and the tests.
+   a spec, or in a `--package`/`--from` value, is refused; a name is matched whole. The local
+   file is the one input that widens the allowlist as root, so it must be owned by the
+   invoking user and not group- or world-writable, and it is validated and rendered from one
+   read. Before the first sudo call of the run, the entries it allows are printed for both
+   agents, each with a `diff -u` against what is installed (the drop-in on resume: the
+   suspended copy). Every file (`managed-settings.json`, the drop-in, `requirements.toml`) is
+   installed as a root-owned `<file>.new` and re-read as root: a regular file, not a symlink,
+   root-owned, mode 0644, hashing to the bytes the renderer validated (and printed, for the
+   local parts); the drop-in must also be exactly `{"allowedMcpServers": [...]}`. Only when
+   all pass is any renamed into place; otherwise every `.new` is removed. Install refuses a
+   policy directory that is not root-owned or is group- or world-writable before staging
+   anything, and backups are root's and 0644. `--check` fails on any other
+   `managed-settings.d/*.json` (each can widen the allowlist or turn
+   `allowManagedMcpServersOnly` off), on such a directory, and on an installed file that is a
+   symlink, not root-owned or not 0644; `script/verify` runs it with the test overrides
+   (`AGENT_POLICY_CATALOGUE`, `_CLAUDE_DIR`, `_CODEX_DIR`, `_ROOT_UID`) unset, and a non-zero
+   `AGENT_POLICY_ROOT_UID` is honoured only beside `AGENT_POLICY_CLAUDE_DIR`. The validator
+   embedded in `script/agent-policy` is the authority on the rules. `script/lib/mcp_catalogue.py`
+   is a lax shape reader for `list`, `versions`, `repin` and `install`; `install`'s safety
+   rests on its content check against the INSTALLED policy, not on that reader.
 4. **Suspension covers Claude Code only.** `script/mcp policy suspend` moves the managed file
    and the drop-in into `<claude dir>/suspended/` with a UTC stamp; Claude Code then loads any
    server. Codex stays enforced: it is the cheap place to keep a control, and the need was

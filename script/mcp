@@ -115,8 +115,11 @@ do_diff() {
   mkdir -p "$WORK/bin"
   printf '#!/usr/bin/env bash\nexec "$@"\n' >"$WORK/bin/sudo"
   chmod +x "$WORK/bin/sudo"
+  # The scratch tree is yours, so its owner is yours: AGENT_POLICY_ROOT_UID says so, beside the
+  # AGENT_POLICY_CLAUDE_DIR it requires.
   PATH="$WORK/bin:$PATH" AGENT_POLICY_CLAUDE_DIR="$WORK/claude-code" AGENT_POLICY_CODEX_DIR="$WORK/codex" \
-    "$POLICY" --profiles "$PROFILES" >/dev/null || die "Could not render the policy; nothing to compare."
+    AGENT_POLICY_ROOT_UID="$(id -u)" "$POLICY" --profiles "$PROFILES" >/dev/null ||
+    die "Could not render the policy; nothing to compare."
   if [[ ",$PROFILES," == *,ai-agents,* ]]; then
     compare_render "$CLAUDE_FILE" "$WORK/claude-code/managed-settings.json"
     if [[ -e "$WORK/claude-code/managed-settings.d/50-local.json" ]]; then
@@ -165,9 +168,9 @@ policy_main() {
 # failed read stops the command.
 ROWS=""
 load_rows() {
-  ROWS="$(python3 "$HELPER" rows "$CATALOGUE")" || die "Could not read the catalogue: $CATALOGUE"
+  ROWS="$(python3 -I "$HELPER" rows "$CATALOGUE")" || die "Could not read the catalogue: $CATALOGUE"
   local local_rows
-  local_rows="$(python3 "$HELPER" rows "$LOCAL_FILE" --local --reserved "$CATALOGUE")" ||
+  local_rows="$(python3 -I "$HELPER" rows "$LOCAL_FILE" --local --reserved "$CATALOGUE")" ||
     die "The local MCP file was refused: $LOCAL_FILE"
   [[ -z "$local_rows" ]] || ROWS+=$'\n'"$local_rows"
 }
@@ -205,7 +208,7 @@ registration_state() {
   [[ "$agent" == claude ]] || config="$CODEX_CONFIG"
   source="$(declared_in "$origin")"
   [[ "$origin" != local ]] || local_flag=(--local)
-  state="$(python3 "$HELPER" registration "$agent" "$config" "$source" "$name" ${local_flag[@]+"${local_flag[@]}"})" ||
+  state="$(python3 -I "$HELPER" registration "$agent" "$config" "$source" "$name" ${local_flag[@]+"${local_flag[@]}"})" ||
     die "Could not compare the $agent registration of $name."
   printf '%s\n' "$state"
 }
@@ -272,7 +275,7 @@ installed_policy_has() {
   source="$(declared_in "$origin")"
   [[ "$origin" != local ]] || local_flag=(--local)
   [[ -f "$installed" ]] || return 1
-  python3 "$HELPER" in-policy "$agent" "$installed" "$source" "$name" ${local_flag[@]+"${local_flag[@]}"}
+  python3 -I "$HELPER" in-policy "$agent" "$installed" "$source" "$name" ${local_flag[@]+"${local_flag[@]}"}
 }
 
 # Register NAME (the row loaded by find_row) with one agent. COMMAND holds the argument list.
@@ -354,7 +357,7 @@ do_install() {
       source="$(declared_in "$ROW_ORIGIN")"
       local_flag=()
       [[ "$ROW_ORIGIN" != local ]] || local_flag=(--local)
-      python3 "$HELPER" command-args "$source" "$name" ${local_flag[@]+"${local_flag[@]}"} >"$WORK/args" ||
+      python3 -I "$HELPER" command-args "$source" "$name" ${local_flag[@]+"${local_flag[@]}"} >"$WORK/args" ||
         die "Could not read the command of $name."
       while IFS= read -r -d '' arg; do
         COMMAND+=("$arg")
@@ -380,7 +383,7 @@ latest_release() {
     *) return 1 ;;
   esac
   body="$(curl -fsS --max-time 15 "$url" 2>/dev/null)" || return 1
-  python3 "$HELPER" latest-version "$registry" <<<"$body" 2>/dev/null
+  python3 -I "$HELPER" latest-version "$registry" <<<"$body" 2>/dev/null
 }
 
 do_versions() {
@@ -513,7 +516,7 @@ do_repin() {
   local index
   for index in "${!changed[@]}"; do
     name="${changed[$index]}"
-    python3 "$HELPER" set-version "$CATALOGUE" "$name" "${targets[$index]}" --also "${GOLDENS[@]}" ||
+    python3 -I "$HELPER" set-version "$CATALOGUE" "$name" "${targets[$index]}" --also "${GOLDENS[@]}" ||
       repin_rollback "Could not repin $name."
   done
   # The repository's own test compares the script's real renders with the golden files, so a

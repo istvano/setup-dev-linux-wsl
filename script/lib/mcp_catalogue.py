@@ -30,7 +30,8 @@ if sys.version_info < (3, 11):
     sys.exit("python3 3.11 or newer is required (tomllib); found " + sys.version.split()[0])
 import tomllib
 
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# Used with fullmatch: `$` in a match would accept a trailing newline.
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 SOURCES = ("user", "plugin", "connector", "project")
 RESOLVERS = {"npx", "uvx", "pipx", "bunx", "pnpm", "dlx"}
 REGISTRY = {"npx": "npm", "uvx": "pypi"}
@@ -69,7 +70,11 @@ def package_spec_index(command):
 
 
 def split_spec(spec):
-    """'@scope/name@1.2' -> ('@scope/name', '1.2'). The version is after the LAST '@'."""
+    """'@scope/name@1.2' -> ('@scope/name', '1.2'). The version is after the LAST '@' that
+    is not the scope's; an unpinned spec ('foo', '@scope/foo') has the version ''."""
+    body = spec[1:] if spec.startswith("@") else spec
+    if "@" not in body:
+        return spec, ""
     package, _, version = spec.rpartition("@")
     return package, version
 
@@ -124,8 +129,8 @@ def shape_problems(data, reserved=frozenset()):
             problems.append(f"{label}: each entry must be an object")
             continue
         name = entry.get("name")
-        if not isinstance(name, str) or not NAME_RE.match(name):
-            problems.append(f"{label}: name {name!r} must match {NAME_RE.pattern}")
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+            problems.append(f"{label}: name {name!r} must match ^{NAME_RE.pattern}$")
         elif name in seen:
             problems.append(f"{label}: duplicate name {name!r}")
         elif name in reserved:
@@ -171,7 +176,10 @@ def row(entry, origin):
     if index is not None and program(command) in REGISTRY:
         registry = REGISTRY[program(command)]
         package, version = split_spec(command[index])
-    return [entry["name"], source, "command", " ".join(command), registry, package, version, origin]
+    # '-' for anything empty: bash's read collapses adjacent tabs, so an empty field (an
+    # unpinned local entry has no version) would shift every field after it.
+    fields = [entry["name"], source, "command", " ".join(command), registry, package, version, origin]
+    return [field or "-" for field in fields]
 
 
 def write_atomically(path, text):

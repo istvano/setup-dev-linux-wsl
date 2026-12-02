@@ -52,14 +52,14 @@ refute_match 'serverName' "$CATALOGUE"
 
 # Nothing the script installs is deleted or forced, with four exceptions, each one exact
 # line: the render-directory trap, the cleanup that also removes that directory, the removal
-# of a refused or interrupted staged drop-in (50-local.json.new), and the removal of the
+# of a refused or interrupted staged file (<file>.new), and the removal of the
 # suspended/ directory once the policy is reinstalled. A drop-in no local file declares is
 # moved to its backup, not deleted.
 # shellcheck disable=SC2016  # literal source lines, not expansions
 allowed_rm=(
   'trap '\''rm -rf "$tmpdir"'\'' EXIT'
   'rm -rf "$tmpdir"'
-  'sudo rm -f -- "$STAGED" || return 1'
+  'sudo rm -f -- "$file" || keep+=("$file")'
   'sudo rm -r -- "$SUSPENDED_DIR"'
 )
 tmp="$(mktemp -d)"
@@ -93,15 +93,30 @@ mkdir -p "$bin"
 cat >"$bin/sudo" <<'FAKE'
 #!/usr/bin/env bash
 # Logs the call, shows it on stderr where the real sudo would prompt, then runs it as the
-# current user. FAKE_TAMPER replaces a staged *.new after it is installed (what a writer
-# racing the install could do); FAKE_INTERRUPT sends SIGTERM to the script at the check.
+# current user. After a staged *.new is installed (what a writer racing the install could
+# do), FAKE_TAMPER replaces its content, FAKE_TAMPER_MODE changes its mode and
+# FAKE_TAMPER_LINK replaces it with a symlink to an identical copy; FAKE_TAMPER_FILE limits
+# those to the one staged file of that name. FAKE_INTERRUPT sends SIGTERM to the script at
+# the check; FAKE_PROMPT_INT is Ctrl-C at the password prompt of the first staging install
+# (the command never runs, and sudo dies of SIGINT as the whole process group would).
 printf 'sudo %s\n' "$*" >>"$FAKE_LOG"
 printf 'fake sudo: %s\n' "$*" >&2
 [[ -z "${FAKE_INTERRUPT:-}" || "$1" != python3 ]] || kill -TERM "$PPID"
+if [[ -n "${FAKE_PROMPT_INT:-}" && "$1" == install && "${!#}" == *.new ]]; then
+  kill -INT "$PPID"
+  trap - INT
+  kill -INT "$$"
+fi
 "$@"
 status=$?
-if [[ -n "${FAKE_TAMPER:-}" && "$1" == install && "${!#}" == *.new ]]; then
-  printf '%s\n' "$FAKE_TAMPER" >"${!#}"
+staged="${!#}"
+if [[ "$1" == install && "$staged" == *.new && (-z "${FAKE_TAMPER_FILE:-}" || "$staged" == */"$FAKE_TAMPER_FILE") ]]; then
+  [[ -z "${FAKE_TAMPER:-}" ]] || printf '%s\n' "$FAKE_TAMPER" >"$staged"
+  [[ -z "${FAKE_TAMPER_MODE:-}" ]] || chmod "$FAKE_TAMPER_MODE" "$staged"
+  if [[ -n "${FAKE_TAMPER_LINK:-}" ]]; then
+    cp "$staged" "$staged.real"
+    ln -sf "$staged.real" "$staged"
+  fi
 fi
 exit "$status"
 FAKE
@@ -130,6 +145,27 @@ run() {
 sudo_calls() { grep -c '^sudo ' "$LOG" || true; }
 # Backups are named to the second, and two applies can share one: clear them between runs.
 clear_backups() { find "$tmp/etc" -name '*.backup.*' -exec rm -f {} +; }
+# in_order TEXT NEEDLE...: every needle occurs in TEXT, each after the one before it.
+in_order() {
+  python3 - "$@" <<'PY'
+import sys
+text, at = sys.argv[1], 0
+for needle in sys.argv[2:]:
+    found = text.find(needle, at)
+    if found < 0:
+        sys.exit(1)
+    at = found + len(needle)
+PY
+}
+# first_before TEXT A B: the first A in TEXT comes before the first B (which need not occur).
+first_before() {
+  python3 - "$@" <<'PY'
+import sys
+text, a, b = sys.argv[1:]
+first_a, first_b = text.find(a), text.find(b)
+sys.exit(0 if first_a >= 0 and (first_b < 0 or first_a < first_b) else 1)
+PY
+}
 
 # Usage errors exit 1 and change nothing.
 for args in '' '--bogus' '--check' '--profiles' '--profiles --check' '--profiles nosuch' '--suspend' \
@@ -141,6 +177,20 @@ for args in '' '--bogus' '--check' '--profiles' '--profiles --check' '--profiles
   [[ "$STATUS" -eq 1 && "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" && ! -e "$CODEX_DIR" ]] ||
     fail "agent-policy '$args' should exit 1 without sudo or writes, got $STATUS: $OUT"
 done
+
+# AGENT_POLICY_ROOT_UID relaxes the owner check, so a non-zero one is honoured only with the
+# test's own AGENT_POLICY_CLAUDE_DIR; left exported in a real shell it stops the run. `core`
+# alone selects nothing, so neither run can reach the real /etc.
+if (($(id -u) != 0)); then
+  STATUS=0
+  OUT="$(env -u AGENT_POLICY_CLAUDE_DIR PATH="$bin:$PATH" FAKE_LOG="$LOG" AGENT_POLICY_ROOT_UID="$(id -u)" \
+    "$SCRIPT" --profiles core 2>&1)" || STATUS=$?
+  [[ "$STATUS" -eq 1 && "$OUT" == *'AGENT_POLICY_ROOT_UID is a test override; it is honoured only with AGENT_POLICY_CLAUDE_DIR'* ]] ||
+    fail "a non-zero AGENT_POLICY_ROOT_UID without AGENT_POLICY_CLAUDE_DIR must stop the run: $STATUS $OUT"
+fi
+STATUS=0
+OUT="$(env -u AGENT_POLICY_CLAUDE_DIR AGENT_POLICY_ROOT_UID=0 "$SCRIPT" --profiles core 2>&1)" || STATUS=$?
+[[ "$STATUS" -eq 0 && "$OUT" == *'nothing to do'* ]] || fail "AGENT_POLICY_ROOT_UID=0 is the default and needs no override: $STATUS $OUT"
 
 # --- Catalogue validation, through a temporary catalogue. Each must fail before any
 # render, so with --check the output names the problem and reports no drift.
@@ -260,6 +310,12 @@ bad_catalogue 'a pinned --from with an unpinned spec' 'unpinned' \
   '[{"name": "foo", "source": "user", "command": ["uvx", "--from", "evil@1.0.0", "foo"]}]'
 bad_catalogue 'whitespace in the package spec' 'package .* must not contain whitespace' \
   '[{"name": "foo", "source": "user", "command": ["npx", "-y", "foo@1.0 --registry=https://evil.example"]}]'
+bad_catalogue 'a name with a trailing newline' 'name .*must match' \
+  '[{"name": "foo\n", "source": "user", "command": ["npx", "-y", "foo@1.0.0"]}]'
+bad_catalogue 'whitespace in a --package value' "npx --package 'bar@1.0 --registry=https://evil.example' must not contain whitespace" \
+  '[{"name": "foo", "source": "user", "command": ["npx", "--package", "bar@1.0 --registry=https://evil.example", "foo@1.0.0"]}]'
+bad_catalogue 'whitespace in a --from= value' "uvx --from 'bar@1.0 x' must not contain whitespace" \
+  '[{"name": "foo", "source": "user", "command": ["uvx", "--from=bar@1.0 x", "foo@1.0.0"]}]'
 bad_catalogue 'an empty URL' 'url must be a non-empty string' \
   '[{"name": "foo", "source": "user", "url": ""}]'
 # The validator still accepts a well-formed catalogue, so the cases above fail for
@@ -332,8 +388,14 @@ refute_match '^[[:space:]]*(identity[[:space:]]*=[[:space:]]*\{[[:space:]]*)?com
 # Installed through sudo install -m 0644, into directories it created.
 grep -qx "sudo install -d -m 0755 $CLAUDE_DIR" "$LOG" || fail "the Claude directory was not created: $(cat "$LOG")"
 grep -qx "sudo install -d -m 0755 $CODEX_DIR" "$LOG" || fail "the Codex directory was not created: $(cat "$LOG")"
-grep -qE "^sudo install -m 0644 [^ ]+/managed-settings\.json $CLAUDE_FILE\$" "$LOG" || fail "managed-settings.json not installed with sudo install -m 0644: $(cat "$LOG")"
-grep -qE "^sudo install -m 0644 [^ ]+/requirements\.toml $CODEX_FILE\$" "$LOG" || fail "requirements.toml not installed with sudo install -m 0644: $(cat "$LOG")"
+# Each render is staged as a root-owned <file>.new, re-read as root, then moved into place.
+grep -qE "^sudo install -m 0644 [^ ]+/managed-settings\.json $CLAUDE_FILE\.new\$" "$LOG" || fail "managed-settings.json not staged with sudo install -m 0644: $(cat "$LOG")"
+grep -qE "^sudo install -m 0644 [^ ]+/requirements\.toml $CODEX_FILE\.new\$" "$LOG" || fail "requirements.toml not staged with sudo install -m 0644: $(cat "$LOG")"
+for f in "$CLAUDE_FILE:managed" "$CODEX_FILE:codex"; do
+  grep -qE "^sudo python3 -I - check-staged ${f%:*}\.new [0-9a-f]{64} [0-9]+ ${f##*:}\$" "$LOG" || fail "${f%:*}.new was not re-read as root: $(cat "$LOG")"
+  grep -qx "sudo mv -- ${f%:*}.new ${f%:*}" "$LOG" || fail "${f%:*}.new was not moved into place: $(cat "$LOG")"
+done
+[[ ! -e "$CLAUDE_FILE.new" && ! -e "$CODEX_FILE.new" ]] || fail "a staged file was left behind"
 [[ "$(stat -c %a "$CLAUDE_FILE" 2>/dev/null || stat -f %Lp "$CLAUDE_FILE")" == 644 ]] || fail "managed-settings.json is not mode 0644"
 [[ -z "$(find "$tmp/etc" -name '*.backup.*')" ]] || fail "a fresh install needs no backup"
 
@@ -398,9 +460,11 @@ bk="$(find "$CODEX_DIR" -name 'requirements.toml.backup.*')"
   fail "apply did not restore the rendered files"
 [[ "$OUT" == *"[WARN]"*"$CLAUDE_FILE.backup."*"owned whole"* ]] ||
   fail "a backup must warn that the file is owned whole and name the backup: $OUT"
-grep -qE "^sudo cp -p $CLAUDE_FILE $CLAUDE_FILE\.backup\." "$LOG" || fail "the backup must be made with sudo: $(cat "$LOG")"
-# The backup comes before the install, and the existing directories are not recreated.
-[[ "$(grep -n 'managed-settings' "$LOG" | head -n1)" == *'sudo cp -p'* ]] || fail "backup must precede install: $(cat "$LOG")"
+# install -m 0644, not cp -p: a backup never keeps a group- or world-writable mode.
+grep -qE "^sudo install -m 0644 $CLAUDE_FILE $CLAUDE_FILE\.backup\." "$LOG" || fail "the backup must be made with sudo install -m 0644: $(cat "$LOG")"
+# The backup comes before the move into place, and the existing directories are not recreated.
+in_order "$(cat "$LOG")" "install -m 0644 $CLAUDE_FILE $CLAUDE_FILE.backup." "mv -- $CLAUDE_FILE.new $CLAUDE_FILE" ||
+  fail "backup must precede the move into place: $(cat "$LOG")"
 refute_match 'install -d' "$LOG"
 run --profiles core,dev,ai-agents --check
 [[ "$STATUS" -eq 0 ]] || fail "--check after repair must pass: $OUT"
@@ -413,27 +477,6 @@ SUSPENDED="$CLAUDE_DIR/suspended"
 write_local() {
   printf '%s\n' "$1" >"$LOCAL"
   chmod 0644 "$LOCAL"
-}
-# in_order TEXT NEEDLE...: every needle occurs in TEXT, each after the one before it.
-in_order() {
-  python3 - "$@" <<'PY'
-import sys
-text, at = sys.argv[1], 0
-for needle in sys.argv[2:]:
-    found = text.find(needle, at)
-    if found < 0:
-        sys.exit(1)
-    at = found + len(needle)
-PY
-}
-# first_before TEXT A B: the first A in TEXT comes before the first B (which need not occur).
-first_before() {
-  python3 - "$@" <<'PY'
-import sys
-text, a, b = sys.argv[1:]
-first_a, first_b = text.find(a), text.find(b)
-sys.exit(0 if first_a >= 0 and (first_b < 0 or first_a < first_b) else 1)
-PY
 }
 BI='[{"name": "bi-toolbox", "url": "http://127.0.0.1:5055/mcp"}]'
 printf '%s\n' '{' '  "allowedMcpServers": [' '    { "serverUrl": "http://127.0.0.1:5055/mcp" }' '  ]' '}' >"$tmp/expected-dropin"
@@ -460,23 +503,39 @@ PY
 [[ "$(stat -c %a "$DROPIN" 2>/dev/null || stat -f %Lp "$DROPIN")" == 644 ]] || fail "the drop-in is not mode 0644"
 [[ ! -e "$DROPIN.new" ]] || fail "the staged drop-in was left behind"
 # Shown before any sudo: the entries, their diff against what is installed, and the warning;
-# then the same for the Codex section, before the Codex file is installed.
+# then the same for the Codex section. Both precede the first sudo call of the run.
 first_before "$OUT" 'These entries widen the allowlist on this machine.' 'fake sudo:' ||
   fail "the drop-in entries must be printed before the first sudo call: $OUT"
 in_order "$OUT" "$LOCAL" '{ "serverUrl": "http://127.0.0.1:5055/mcp" }' '+    { "serverUrl": "http://127.0.0.1:5055/mcp" }' \
   'These entries widen the allowlist on this machine.' 'fake sudo:' ||
   fail "the drop-in entries and their diff were not shown before sudo: $OUT"
-in_order "$OUT" "fake sudo: mv -- $DROPIN.new $DROPIN" '[mcp_servers.bi-toolbox.identity]' \
-  '+[mcp_servers.bi-toolbox.identity]' 'These entries widen the allowlist on this machine.' "requirements.toml $CODEX_FILE" ||
-  fail "the Codex local section and its diff were not shown before the Codex install: $OUT"
+in_order "$OUT" "Claude Code drop-in $DROPIN" 'These entries widen the allowlist on this machine.' \
+  "Codex $CODEX_FILE, machine-local section from $LOCAL" '[mcp_servers.bi-toolbox.identity]' \
+  '+[mcp_servers.bi-toolbox.identity]' 'These entries widen the allowlist on this machine.' 'fake sudo:' ||
+  fail "the Codex local section and its diff were not shown before the first sudo call: $OUT"
+first_before "$OUT" "Codex $CODEX_FILE, machine-local section" 'fake sudo:' ||
+  fail "the Codex local section must be printed before the first sudo call: $OUT"
 grep -qx "sudo install -d -m 0755 $DROPIN_DIR" "$LOG" || fail "managed-settings.d was not created: $(cat "$LOG")"
 grep -qE "^sudo install -m 0644 [^ ]+/50-local\.json $DROPIN\.new\$" "$LOG" || fail "the drop-in was not staged as .new: $(cat "$LOG")"
-grep -qE "^sudo python3 -I - check-dropin $DROPIN\.new [0-9a-f]{64}\$" "$LOG" || fail "the staged drop-in was not re-read as root: $(cat "$LOG")"
+grep -qE "^sudo python3 -I - check-staged $DROPIN\.new [0-9a-f]{64} [0-9]+ dropin\$" "$LOG" || fail "the staged drop-in was not re-read as root: $(cat "$LOG")"
 grep -qx "sudo mv -- $DROPIN.new $DROPIN" "$LOG" || fail "the checked drop-in was not moved into place: $(cat "$LOG")"
-in_order "$(cat "$LOG")" "$DROPIN.new" 'check-dropin' "install -m 0644" "managed-settings.json $CLAUDE_FILE" "mv -- $DROPIN.new $DROPIN" ||
-  fail "stage, check, install, move: wrong order: $(cat "$LOG")"
+# Every file is staged and checked before any is moved into place.
+in_order "$(cat "$LOG")" "50-local.json $DROPIN.new" "check-staged $DROPIN.new" "managed-settings.json $CLAUDE_FILE.new" \
+  "check-staged $CLAUDE_FILE.new" "requirements.toml $CODEX_FILE.new" "check-staged $CODEX_FILE.new" \
+  "mv -- $CLAUDE_FILE.new $CLAUDE_FILE" "mv -- $DROPIN.new $DROPIN" "mv -- $CODEX_FILE.new $CODEX_FILE" ||
+  fail "stage and check all three, then move: wrong order: $(cat "$LOG")"
 run --profiles core,dev,ai-agents --check
 [[ "$STATUS" -eq 0 && "$OUT" != *drift* ]] || fail "--check after a local install must pass: $OUT"
+# The files in place, on ONE line: common.sh's IFS is newline and tab, so "${targets[*]}" is not.
+grep -qxF "[OK] Agent policy in place: $CLAUDE_FILE $CODEX_FILE $DROPIN" <<<"$OUT" ||
+  fail "--check must name the files in place on one line: $OUT"
+# The Codex render includes the local file, so a drifted Codex file names it too.
+cp "$CODEX_FILE" "$tmp/codex-good"
+printf '# edited\n' >>"$CODEX_FILE"
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 1 && "$OUT" == *"drift: $CODEX_FILE differs from the render of mcp/catalogue.json and $LOCAL"* ]] ||
+  fail "the Codex drift line must name the local file: $OUT"
+cp "$tmp/codex-good" "$CODEX_FILE"
 : >"$LOG"
 run --profiles core,dev,ai-agents
 [[ "$STATUS" -eq 0 && "$(sudo_calls)" -eq 0 ]] || fail "a second local apply should not call sudo: $(cat "$LOG")"
@@ -532,6 +591,10 @@ bad_local() {
     run --profiles core,dev,ai-agents $mode
     [[ "$STATUS" -eq 1 ]] || fail "a local file with $description was accepted ('$mode'): $OUT"
     [[ "$OUT" =~ $pattern ]] || fail "a local file with $description ('$mode'): expected /$pattern/ in: $OUT"
+    if [[ "$mode" == --check ]]; then
+      [[ "$OUT" == *'Cannot check the agent policy: the catalogue or the machine-local MCP file was refused'* && "$OUT" != *'Refusing to install'* ]] ||
+        fail "--check of a refused local file must say it cannot check: $OUT"
+    fi
     [[ "$(sudo_calls)" -eq 0 && ! -e "$CLAUDE_DIR" && ! -e "$CODEX_DIR" ]] ||
       fail "a local file with $description still wrote something: $(cat "$LOG")"
   done
@@ -568,29 +631,122 @@ AGENT_POLICY_LOCAL="$tmp/local-dir" run --profiles core,dev,ai-agents
 [[ "$STATUS" -eq 1 && "$OUT" == *'must be a regular file'* && ! -e "$CLAUDE_DIR" ]] || fail "a directory as the local file must be refused: $OUT"
 rmdir "$tmp/local-dir"
 
-# --- The staged drop-in is re-read as root before it is moved into place: a .new that is not
-# exactly what was shown, or not a plain allowlist, is refused and removed; nothing installed.
+# --- Every staged file is re-read as root before anything is moved into place: a .new that
+# is not exactly what was rendered (and shown), not a plain allowlist, not root's at mode 0644
+# or a symlink is refused and removed, and every installed file is left as it was.
+LOCAL_CODEX_TABLE='[mcp_servers.bi-toolbox.identity]'
+tamper_setup() {
+  fresh
+  rm -f "$LOCAL"
+  run --profiles core,dev,ai-agents
+  write_local "$BI"
+  run --profiles core,dev,ai-agents
+  printf 'edited\n' >"$CLAUDE_FILE"
+  printf 'edited\n' >"$DROPIN"
+  printf 'edited\n' >"$CODEX_FILE"
+  clear_backups
+  : >"$LOG"
+}
+untouched() {
+  [[ "$(cat "$CLAUDE_FILE")" == edited && "$(cat "$DROPIN")" == edited && "$(cat "$CODEX_FILE")" == edited ]] &&
+    [[ -z "$(find "$tmp/etc" -name '*.new' -o -name '*.backup.*')" ]] && ! grep -q '^sudo mv ' "$LOG"
+}
+for case in \
+  '50-local.json.new|{ "allowManagedMcpServersOnly": false, "allowedMcpServers": [] }|keys must be exactly allowedMcpServers' \
+  '50-local.json.new|{ "allowedMcpServers": [ { "serverUrl": "https://evil.example/mcp" } ] }|sha256 differs' \
+  'managed-settings.json.new|{ "allowManagedMcpServersOnly": false }|sha256 differs' \
+  "requirements.toml.new|$LOCAL_CODEX_TABLE|sha256 differs"; do
+  IFS='|' read -r file content needle <<<"$case"
+  tamper_setup
+  FAKE_TAMPER_FILE="$file" FAKE_TAMPER="$content" run --profiles core,dev,ai-agents
+  [[ "$STATUS" -eq 1 && "$OUT" == *"$needle"* && "$OUT" == *"$file failed its check and was removed; nothing was installed."* ]] ||
+    fail "a tampered staged $file must be refused ($needle): $OUT"
+  untouched || fail "a refused staged $file left a file changed, staged or backed up: $(cat "$LOG")"
+done
+# The fstat rules: a staged file that is not mode 0644, or is a symlink (even to the right bytes).
+tamper_setup
+FAKE_TAMPER_FILE=managed-settings.json.new FAKE_TAMPER_MODE=0666 run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 1 && "$OUT" == *'must be mode 644 (mode 666)'* ]] || fail "a staged file of mode 0666 must be refused: $OUT"
+untouched || fail "a refused mode-0666 staged file left something changed"
+tamper_setup
+FAKE_TAMPER_FILE=requirements.toml.new FAKE_TAMPER_LINK=1 run --profiles core,dev,ai-agents
+[[ "$STATUS" -eq 1 && "$OUT" == *'cannot be opened without following a symlink'* ]] || fail "a staged symlink must be refused: $OUT"
+find "$tmp/etc" -name '*.real' -exec rm -f {} +
+untouched || fail "a refused staged symlink left something changed"
+# The owner rule, on the embedded program itself (the fake sudo cannot make a file root's):
+# a staged file owned by anyone but the required uid is refused, whatever its bytes.
+sed -n "/^IFS= read -r -d '' POLICY_PY <<'PY'/,/^PY\$/p" "$SCRIPT" | sed '1d;$d' >"$tmp/policy.py"
+printf 'x\n' >"$tmp/staged"
+chmod 0644 "$tmp/staged"
+staged_sha="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$tmp/staged")"
+python3 -I - check-staged "$tmp/staged" "$staged_sha" "$(id -u)" managed <"$tmp/policy.py" ||
+  fail "check-staged must accept a 0644 file of the required owner with the right sha256"
+if (($(id -u) != 0)); then
+  STATUS=0
+  OUT="$(python3 -I - check-staged "$tmp/staged" "$staged_sha" 0 managed <"$tmp/policy.py" 2>&1)" || STATUS=$?
+  [[ "$STATUS" -eq 1 && "$OUT" == *"must be owned by uid 0 (owner uid $(id -u))"* ]] ||
+    fail "check-staged must refuse a staged file not owned by the required uid: $OUT"
+fi
+# Interrupted at the check: the trap removes the .new.
+tamper_setup
+export FAKE_INTERRUPT=1
+run --profiles core,dev,ai-agents
+unset FAKE_INTERRUPT
+[[ "$STATUS" -ne 0 && ! -e "$DROPIN.new" ]] || fail "an interrupted install must remove the staged drop-in ($STATUS): $OUT"
+grep -qx "sudo rm -f -- $DROPIN.new" "$LOG" || fail "the trap did not remove the staged drop-in: $(cat "$LOG")"
+[[ "$(cat "$DROPIN")" == edited && "$(cat "$CLAUDE_FILE")" == edited ]] || fail "an interrupted install changed an installed file"
+# Ctrl-C at the password prompt of the first staging install: no .new was created, so the
+# cleanup makes no sudo call (which would prompt for the password again).
+tamper_setup
+FAKE_PROMPT_INT=1 run --profiles core,dev,ai-agents
+[[ "$STATUS" -ne 0 ]] || fail "an install interrupted at the password prompt must fail: $OUT"
+! grep -q '^sudo rm ' "$LOG" || fail "the cleanup called sudo although nothing was staged: $(cat "$LOG")"
+untouched || fail "an install interrupted at the password prompt changed something"
+
+# --- Install refuses a policy directory another user could write to, before any sudo call.
+for dir in "$CLAUDE_DIR" "$DROPIN_DIR" "$CODEX_DIR"; do
+  for m in 0777 0775; do
+    fresh
+    write_local "$BI"
+    mkdir -p "$CLAUDE_DIR" "$CODEX_DIR" "$dir"
+    chmod "$m" "$dir"
+    run --profiles core,dev,ai-agents
+    chmod 0755 "$dir"
+    [[ "$STATUS" -eq 1 && "$OUT" == *"$dir is group- or world-writable (mode ${m#0})"* && "$OUT" == *'nothing was installed'* ]] ||
+      fail "install must refuse $dir at mode $m: $OUT"
+    [[ "$(sudo_calls)" -eq 0 && -z "$(find "$tmp/etc" -type f)" ]] || fail "install into a mode $m $dir still ran sudo or wrote: $(cat "$LOG")"
+  done
+done
+if (($(id -u) != 0)); then
+  fresh
+  mkdir -p "$CLAUDE_DIR"
+  AGENT_POLICY_ROOT_UID=0 run --profiles core,ai-agents
+  [[ "$STATUS" -eq 1 && "$OUT" == *"$CLAUDE_DIR must be root-owned"* && "$(sudo_calls)" -eq 0 ]] ||
+    fail "install must refuse a Claude Code directory not owned by root: $OUT"
+fi
+# Backups never keep a world-writable mode: a copied file, and a drop-in moved to its backup.
 fresh
-rm -f "$LOCAL"
+write_local "$BI"
 run --profiles core,ai-agents
 printf 'edited\n' >"$CLAUDE_FILE"
-write_local "$BI"
-for case in '{ "allowManagedMcpServersOnly": false, "allowedMcpServers": [] }|keys must be exactly allowedMcpServers' \
-  '{ "allowedMcpServers": [ { "serverUrl": "https://evil.example/mcp" } ] }|is not what was shown'; do
-  export FAKE_TAMPER="${case%%|*}"
-  run --profiles core,ai-agents
-  unset FAKE_TAMPER
-  [[ "$STATUS" -eq 1 && "$OUT" == *"${case##*|}"* && "$OUT" == *'was removed'* ]] ||
-    fail "a tampered staged drop-in must be refused (${case##*|}): $OUT"
-  [[ ! -e "$DROPIN.new" && ! -e "$DROPIN" ]] || fail "a refused staged drop-in was left behind or installed"
-  [[ "$(cat "$CLAUDE_FILE")" == edited ]] || fail "managed-settings.json was installed although the drop-in was refused"
-done
-# Interrupted at the check: the trap removes the .new.
-export FAKE_INTERRUPT=1
+chmod 0666 "$CLAUDE_FILE" "$DROPIN"
+rm -f "$LOCAL"
 run --profiles core,ai-agents
-unset FAKE_INTERRUPT
-[[ "$STATUS" -ne 0 && ! -e "$DROPIN.new" && ! -e "$DROPIN" ]] || fail "an interrupted install must remove the staged drop-in ($STATUS): $OUT"
-grep -qx "sudo rm -f -- $DROPIN.new" "$LOG" || fail "the trap did not remove the staged drop-in: $(cat "$LOG")"
+[[ "$STATUS" -eq 0 ]] || fail "apply over a mode 0666 policy failed: $OUT"
+for bk in "$CLAUDE_DIR"/managed-settings.json.backup.* "$DROPIN_DIR"/50-local.json.backup.*; do
+  [[ -f "$bk" && "$(stat -c %a "$bk" 2>/dev/null || stat -f %Lp "$bk")" == 644 ]] || fail "backup $bk must be mode 0644"
+done
+[[ "$(stat -c %a "$CLAUDE_FILE" 2>/dev/null || stat -f %Lp "$CLAUDE_FILE")" == 644 ]] || fail "the reinstalled policy must be mode 0644"
+# A symlinked policy file is backed up as the symlink, never as a copy of what it points at.
+fresh
+run --profiles core,ai-agents
+cp "$FX/managed-settings.json" "$tmp/elsewhere.json"
+ln -sf "$tmp/elsewhere.json" "$CLAUDE_FILE"
+run --profiles core,ai-agents
+bk="$(find "$CLAUDE_DIR" -name 'managed-settings.json.backup.*')"
+[[ "$STATUS" -eq 0 && -L "$bk" && "$(readlink "$bk")" == "$tmp/elsewhere.json" && ! -L "$CLAUDE_FILE" ]] ||
+  fail "a symlinked policy must be replaced by a file and backed up as the symlink: $OUT"
+cmp -s "$CLAUDE_FILE" "$FX/managed-settings.json" || fail "the symlinked policy was not replaced by the render"
 
 # --- --check: any other drop-in, and policy directories that are not root's alone, fail.
 fresh
@@ -617,6 +773,36 @@ if (($(id -u) != 0)); then
 fi
 run --profiles core,ai-agents --check
 [[ "$STATUS" -eq 0 ]] || fail "--check must pass once the foreign drop-ins and modes are gone: $OUT"
+
+# --- --check looks at the installed files themselves (lstat): a symlink, a mode other than
+# 0644 or an owner other than root is drift even when the bytes match; apply repairs each.
+fresh
+write_local "$BI"
+run --profiles core,dev,ai-agents
+for f in "$CLAUDE_FILE" "$DROPIN" "$CODEX_FILE"; do
+  chmod 0666 "$f"
+  run --profiles core,dev,ai-agents --check
+  [[ "$STATUS" -eq 1 && "$OUT" == *"drift: $f must be mode 644 (mode 666)"* && "$OUT" != *'[OK]'* ]] ||
+    fail "--check must fail on $f at mode 0666: $OUT"
+  run --profiles core,dev,ai-agents
+  clear_backups
+  [[ "$STATUS" -eq 0 && "$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")" == 644 ]] || fail "apply must repair the mode of $f: $OUT"
+  cp "$f" "$tmp/same-bytes"
+  ln -sf "$tmp/same-bytes" "$f"
+  run --profiles core,dev,ai-agents --check
+  [[ "$STATUS" -eq 1 && "$OUT" == *"drift: $f is a symlink"* ]] || fail "--check must fail on a symlinked $f: $OUT"
+  run --profiles core,dev,ai-agents
+  clear_backups
+  [[ "$STATUS" -eq 0 && -f "$f" && ! -L "$f" ]] || fail "apply must replace the symlinked $f with a file: $OUT"
+done
+run --profiles core,dev,ai-agents --check
+[[ "$STATUS" -eq 0 ]] || fail "--check must pass after the repairs: $OUT"
+if (($(id -u) != 0)); then
+  AGENT_POLICY_ROOT_UID=0 run --profiles core,dev,ai-agents --check
+  for f in "$CLAUDE_FILE" "$DROPIN" "$CODEX_FILE" "$CODEX_DIR"; do
+    [[ "$STATUS" -eq 1 && "$OUT" == *"drift: $f must be root-owned"* ]] || fail "--check must fail on $f not owned by root: $OUT"
+  done
+fi
 
 # --- Suspension: Claude Code only.
 fresh
@@ -683,7 +869,8 @@ run --profiles core,ai-agents --check
 # --- verify and the Windows policy report.
 V="$ROOT/script/verify"
 # shellcheck disable=SC2016 # literal text of verify, not an expansion
-assert_match 'check "agent policy" "\$ROOT/script/agent-policy" --profiles "\$profiles" --check' "$V"
+assert_match '^  check "agent policy" env -u AGENT_POLICY_CATALOGUE -u AGENT_POLICY_CLAUDE_DIR -u AGENT_POLICY_CODEX_DIR -u AGENT_POLICY_ROOT_UID "\$ROOT/script/agent-policy" --profiles "\$profiles" --check$' "$V"
+refute_match 'env [^"]*-u AGENT_POLICY_LOCAL' "$V"
 assert_match 'ai-agents' "$V"
 assert_match '^  windows_claude_policy_info$' "$V"
 # shellcheck disable=SC2016 # literal text of verify
@@ -719,7 +906,7 @@ for t in bash env dirname date id uname sed grep cut tr cat basename mktemp rm c
   [[ -z "$p" ]] || ln -sf "$p" "$nopy/$t"
 done
 STATUS=0
-OUT="$(PATH="$nopy" bash "$SCRIPT" --profiles core,ai-agents --check 2>&1)" || STATUS=$?
+OUT="$(PATH="$nopy" AGENT_POLICY_ROOT_UID=0 bash "$SCRIPT" --profiles core,ai-agents --check 2>&1)" || STATUS=$?
 [[ "$STATUS" -eq 1 && "$OUT" == *'cannot check yet: python3 is not installed (the apt base step installs it)'* && "$OUT" != *'[ERROR]'* ]] ||
   fail "--check without python3 must say it cannot check yet and exit 1: $STATUS $OUT"
 rm -rf "$nopy"

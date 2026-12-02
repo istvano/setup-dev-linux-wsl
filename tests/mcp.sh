@@ -18,6 +18,11 @@ fail() {
 command -v jq >/dev/null 2>&1 || fail "jq is required by tests/mcp.sh (repin runs tests/agent-policy.sh and tests/update-report.sh)"
 python3 -c 'import tomllib' 2>/dev/null || fail "python3 3.11+ (tomllib) is required by tests/mcp.sh"
 [[ -x "$ROOT/script/mcp" ]] || fail "script/mcp is missing or not executable"
+# The helper runs isolated (-I): no PYTHON* variables, user site directory or current directory.
+# shellcheck disable=SC2016  # literal source text, not an expansion
+refute_match 'python3 +"\$HELPER"' "$ROOT/script/mcp"
+# shellcheck disable=SC2016
+assert_match 'python3 -I "\$HELPER"' "$ROOT/script/mcp"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -172,6 +177,17 @@ rm -f "$CODEX_CONFIG_FILE"
 # A local file the operator does not own alone is refused, as agent-policy refuses it.
 chmod 666 "$AGENT_POLICY_LOCAL"
 expect_failure 'is writable by group or others' "$MCP" list
+rm -f "$AGENT_POLICY_LOCAL"
+# An unpinned local resolver entry still makes eight fields, '-' for what it lacks: bash's read
+# collapses adjacent tabs, so an empty field would shift ORIGIN into VERSION.
+write_local '[ { "name": "bi-unpinned", "command": ["npx", "-y", "bi-tool"] }, { "name": "bi-scoped", "command": ["npx", "-y", "@scope/bi-tool"] } ]'
+rows="$(python3 -I "$HELPER" rows "$AGENT_POLICY_LOCAL" --local)"
+[[ "$rows" == $'bi-unpinned\tuser\tcommand\tnpx -y bi-tool\tnpm\tbi-tool\t-\tlocal\nbi-scoped\tuser\tcommand\tnpx -y @scope/bi-tool\tnpm\t@scope/bi-tool\t-\tlocal' ]] ||
+  fail "helper rows for unpinned local entries: $rows"
+grep -qE $'^bi-unpinned\tuser\tlocal\tnpx -y bi-tool\tno/no$' <<<"$("$MCP" list)" || fail 'list: an unpinned local row shifted its fields'
+# A name is matched whole: a trailing newline is not a valid name.
+write_local '[ { "name": "bi\n", "url": "http://127.0.0.1:5055/mcp" } ]'
+expect_failure 'must match' "$MCP" list
 rm -f "$AGENT_POLICY_LOCAL"
 
 # --- install -----------------------------------------------------------------------------
@@ -519,6 +535,10 @@ cmp -s "$CODEX_FILE" "$GOLD/requirements.toml" || fail 'policy apply did not ins
 "$MCP" policy verify >/dev/null || fail 'policy verify failed after apply'
 diff_out="$("$MCP" policy diff)"
 [[ "$diff_out" == *'matches'* ]] || fail "policy diff did not say the installed policy matches: $diff_out"
+# The diff renders into a scratch tree you own, so it needs no test override to get past
+# agent-policy's check of the policy directories' owner.
+diff_out="$(env -u AGENT_POLICY_ROOT_UID "$MCP" policy diff)" || fail "policy diff without AGENT_POLICY_ROOT_UID failed: $diff_out"
+[[ "$diff_out" == *'matches'* ]] || fail "policy diff without AGENT_POLICY_ROOT_UID: $diff_out"
 printf 'edited\n' >>"$CLAUDE_FILE"
 expect_failure 'drift' "$MCP" policy verify
 diff_out="$("$MCP" policy diff)"

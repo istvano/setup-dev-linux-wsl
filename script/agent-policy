@@ -63,12 +63,15 @@
 # `# machine-local: from <file>`. Absent or empty: no drop-in (an installed one is moved to
 # its backup) and no section. Invalid: nothing is installed and the entry is named.
 #
-# Before any sudo call that would widen the allowlist, the entries are printed with a
-# `diff -u` against what is installed (on --resume, against the suspended drop-in), then
-# `These entries widen the allowlist on this machine.` The drop-in is installed first as a
-# root-owned 50-local.json.new and re-read as root: its sha256 must equal that of the bytes
-# printed, and it must be exactly {"allowedMcpServers": [...]} of one-key entries that pass
-# the rules, before it is moved into place. A refused or interrupted .new is removed.
+# Before the first sudo call of the run, the entries the local file allows are printed for
+# both agents, each with a `diff -u` against what is installed (for the drop-in on --resume,
+# against the suspended copy), then `These entries widen the allowlist on this machine.`
+# Every file is installed first as a root-owned <file>.new and re-read as root: a regular
+# file, not a symlink, owned by root, mode 0644, whose sha256 equals that of the bytes the
+# renderer validated (and printed, for the local parts); the drop-in must also be exactly
+# {"allowedMcpServers": [...]} of one-key entries that pass the rules. Only when all of them
+# pass is any moved into place. A refused or interrupted .new is removed. The policy
+# directories must be root-owned and writable by root alone before anything is staged.
 #
 # Suspension is Claude Code's alone. --suspend moves managed-settings.json and the drop-in to
 # <claude dir>/suspended/<name>.<UTC yyyymmddThhmmssZ>, one stamp for both, after which
@@ -81,18 +84,20 @@
 # back (json, tomllib) and compared with them before anything is compared or installed: a
 # managed settings file that does not parse makes Claude Code refuse to start. Installed
 # files are mode 0644, owned by root (sudo install). An existing file that differs is first
-# copied to <file>.backup.<UTC yyyymmddThhmmssZ>; a drop-in no longer declared is moved
-# there. --check also fails on any other managed-settings.d/*.json (each one can widen the
-# allowlist or lift allowManagedMcpServersOnly), and when the Claude Code directory or
-# managed-settings.d is not root-owned or is group- or world-writable.
+# copied to <file>.backup.<UTC yyyymmddThhmmssZ>, mode 0644 (a symlink is kept as the
+# symlink); a drop-in no longer declared is moved there, then made 0644. --check also fails
+# on any other managed-settings.d/*.json (each one can widen the allowlist or lift
+# allowManagedMcpServersOnly), on a policy directory that is not root-owned or is group- or
+# world-writable, and on an installed file that is a symlink, not root-owned or not 0644.
 #
 # On WSL /etc is root-writable by the operator, so these files are a fallback there; the
 # Windows policy (setup-dev-win) is the real control for Claude Code in `dev`.
 #
 # Needs python3 3.11+ (standard library only: hashlib, json, os, re, stat, tomllib).
-# Test-only overrides; do not set in normal use: AGENT_POLICY_CATALOGUE,
-# AGENT_POLICY_CLAUDE_DIR, AGENT_POLICY_CODEX_DIR, AGENT_POLICY_ROOT_UID (the owner --check
-# requires of the Claude Code directories, default 0).
+# Test-only overrides; do not set in normal use, and script/verify unsets them:
+# AGENT_POLICY_CATALOGUE, AGENT_POLICY_CLAUDE_DIR, AGENT_POLICY_CODEX_DIR,
+# AGENT_POLICY_ROOT_UID (the owner required of the policy directories and files, default 0;
+# a non-zero one is honoured only with AGENT_POLICY_CLAUDE_DIR).
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=script/lib/common.sh
@@ -135,6 +140,11 @@ done
 [[ -n "$profiles" ]] || usage
 validate_profiles "$profiles"
 [[ "$ROOT_UID" =~ ^[0-9]+$ ]] || die "AGENT_POLICY_ROOT_UID must be a number."
+# The owner override relaxes a security check, so it is honoured only beside the test's own
+# Claude Code directory: left exported in a real shell it must not pass a user-owned /etc.
+if ((10#$ROOT_UID != 0)) && [[ -z "${AGENT_POLICY_CLAUDE_DIR:-}" ]]; then
+  die "AGENT_POLICY_ROOT_UID is a test override; it is honoured only with AGENT_POLICY_CLAUDE_DIR. Unset it."
+fi
 
 targets=()
 [[ ",$profiles," != *,ai-agents,* ]] || targets+=("$CLAUDE_FILE")
@@ -189,9 +199,11 @@ tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 # The validator and renderer, run as the user:  python3 -I - render CATALOGUE OUTDIR LOCAL
-# and, on the staged drop-in, as root:            python3 -I - check-dropin FILE SHA256
-# and by --check on the policy directories:       python3 -I - dir-problems UID DIR...
-# One program for all three, so the root-side check applies the same rules. It is fed on
+# (it prints "<file> <sha256>" for each render it wrote); on each staged file, as root:
+#                                                 python3 -I - check-staged FILE SHA256 UID KIND
+# and on the policy directories and files:        python3 -I - dir-problems UID DIR...
+#                                                 python3 -I - file-problems UID FILE...
+# One program for all of them, so the root-side check applies the same rules. It is fed on
 # stdin (-), never from a file the user could change, and -I ignores PYTHON* variables, the
 # user site directory and the current directory.
 IFS= read -r -d '' POLICY_PY <<'PY' || true
@@ -212,7 +224,8 @@ import tomllib
 # (the first argument that is not an allowed flag) must carry an explicit version.
 RESOLVERS = {"npx", "uvx", "pipx", "bunx", "pnpm", "dlx"}
 UNPINNED = re.compile(r"@(latest|next|beta|canary|\*)$")
-NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# Used with fullmatch: `$` in a match would accept a trailing newline.
+NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 SOURCES = ("user", "plugin", "connector", "project")
 # Plaintext http is allowed in the local file only, and only to these hosts.
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]")
@@ -248,7 +261,9 @@ def resolver_scan(command):
                     return None, problems
                 index += 1
                 value = command[index]
-            if not spec_is_pinned(value):
+            if any(c.isspace() for c in value):
+                problems.append(f"{program} {flag} {value!r} must not contain whitespace")
+            elif not spec_is_pinned(value):
                 problems.append(f"{program} {flag} {value!r} is unpinned; it needs an explicit version")
         elif arg in NO_VALUE_FLAGS:
             pass
@@ -340,7 +355,7 @@ def entry_problems(entry, local):
         return ["keys must be exactly name, source and one of command or url" + (" (source optional)" if local else "")]
     problems = []
     name = entry["name"]
-    if not isinstance(name, str) or not NAME.match(name):
+    if not isinstance(name, str) or not NAME.fullmatch(name):
         problems.append(f"name {name!r} must match ^[a-z0-9][a-z0-9-]*$")
     source = entry.get("source", "user")
     if source not in SOURCES:
@@ -526,45 +541,92 @@ def render(catalogue_path, outdir, local_path):
     if local:
         renders.append(("50-local.json", dropin_text))
     for name, text in renders:
-        with open(f"{outdir}/{name}", "w", encoding="utf-8") as handle:
-            handle.write(text)
+        data = text.encode("utf-8")
+        with open(f"{outdir}/{name}", "wb") as handle:
+            handle.write(data)
+        # The hash of the validated bytes: what is shown and what root installs are checked
+        # against it, so a change to the written file before the install is caught.
+        print(name, hashlib.sha256(data).hexdigest())
 
 
-def check_dropin(path, sha256):
-    """The staged, root-owned drop-in must be byte for byte what was shown, and exactly
-    {"allowedMcpServers": [...]} of one-key entries that pass the local rules."""
-    header = f"{path}: the staged drop-in failed its check"
+def check_staged(path, sha256, uid, kind):
+    """A staged <file>.new, re-read as root before it is moved into place: a regular file,
+    not a symlink, owned by uid, mode 0644, byte for byte the validated render (its sha256),
+    and, for the drop-in (kind dropin), exactly {"allowedMcpServers": [...]} of one-key entries
+    that pass the local rules. Owner and mode come from the open descriptor."""
+    header = f"{path}: the staged file failed its check"
     try:
-        with open(path, "rb") as handle:
-            raw = handle.read()
+        # O_NOFOLLOW: a symlink planted at the staged path is refused, not followed.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as error:
-        report(header, [f"cannot be read: {error}"])
-    problems = []
+        report(header, [f"cannot be opened without following a symlink: {error}"])
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            report(header, ["must be a regular file"])
+        problems = []
+        if info.st_uid != uid:
+            problems.append(f"must be owned by uid {uid} (owner uid {info.st_uid})")
+        if stat.S_IMODE(info.st_mode) != 0o644:
+            problems.append(f"must be mode 644 (mode {stat.S_IMODE(info.st_mode):o})")
+        raw = handle.read()
     if hashlib.sha256(raw).hexdigest() != sha256:
-        problems.append("is not what was shown before the install (sha256 differs)")
+        problems.append("is not what was rendered and shown before the install (sha256 differs)")
+    if kind == "dropin":
+        problems += dropin_problems(raw)
+    if problems:
+        report(header, problems)
+
+
+def dropin_problems(raw):
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as error:
-        report(header, problems + [f"cannot be read as JSON: {error}"])
+        return [f"cannot be read as JSON: {error}"]
     if not isinstance(data, dict) or set(data) != {"allowedMcpServers"} or not isinstance(data["allowedMcpServers"], list):
         got = sorted(data) if isinstance(data, dict) else type(data).__name__
-        problems.append(f"keys must be exactly allowedMcpServers, a list (got {got})")
-    else:
-        for index, entry in enumerate(data["allowedMcpServers"]):
-            where = f"allowedMcpServers[{index}]"
-            if not isinstance(entry, dict) or len(entry) != 1:
-                problems.append(f"{where}: each entry must be an object with exactly one key")
-                continue
-            key, value = next(iter(entry.items()))
-            if key == "serverUrl":
-                found = url_problems(value, local=True)
-            elif key == "serverCommand":
-                found = command_problems(value)
-            else:
-                found = [f"unknown key {key!r}"]
-            problems += [f"{where}: {problem}" for problem in found]
-    if problems:
-        report(header, problems)
+        return [f"keys must be exactly allowedMcpServers, a list (got {got})"]
+    problems = []
+    for index, entry in enumerate(data["allowedMcpServers"]):
+        where = f"allowedMcpServers[{index}]"
+        if not isinstance(entry, dict) or len(entry) != 1:
+            problems.append(f"{where}: each entry must be an object with exactly one key")
+            continue
+        key, value = next(iter(entry.items()))
+        if key == "serverUrl":
+            found = url_problems(value, local=True)
+        elif key == "serverCommand":
+            found = command_problems(value)
+        else:
+            found = [f"unknown key {key!r}"]
+        problems += [f"{where}: {problem}" for problem in found]
+    return problems
+
+
+def file_problems(uid, paths):
+    """Drift lines for installed policy files, from lstat: a symlink (cmp would compare what
+    it points at), a non-regular file, an owner other than uid or a mode other than 0644."""
+    bad = False
+    for path in paths:
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            print(f"drift: {path} is a symlink; the policy must be a regular file")
+            bad = True
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            print(f"drift: {path} is not a regular file")
+            bad = True
+            continue
+        if info.st_uid != uid:
+            print(f"drift: {path} must be root-owned (owner uid {info.st_uid})")
+            bad = True
+        if stat.S_IMODE(info.st_mode) != 0o644:
+            print(f"drift: {path} must be mode 644 (mode {stat.S_IMODE(info.st_mode):o})")
+            bad = True
+    sys.exit(1 if bad else 0)
 
 
 def dir_problems(uid, dirs):
@@ -588,23 +650,48 @@ def dir_problems(uid, dirs):
 args = sys.argv[1:]
 if len(args) == 4 and args[0] == "render":
     render(*args[1:])
-elif len(args) == 3 and args[0] == "check-dropin":
-    check_dropin(*args[1:])
+elif len(args) == 5 and args[0] == "check-staged" and args[3].isdigit() and args[4] in ("managed", "codex", "dropin"):
+    check_staged(args[1], args[2], int(args[3]), args[4])
 elif len(args) >= 2 and args[0] == "dir-problems" and args[1].isdigit():
     dir_problems(int(args[1]), args[2:])
+elif len(args) >= 2 and args[0] == "file-problems" and args[1].isdigit():
+    file_problems(int(args[1]), args[2:])
 else:
-    sys.exit("usage: render CATALOGUE OUTDIR LOCAL | check-dropin FILE SHA256 | dir-problems UID DIR...")
+    sys.exit(
+        "usage: render CATALOGUE OUTDIR LOCAL | check-staged FILE SHA256 UID managed|codex|dropin"
+        " | dir-problems UID DIR... | file-problems UID FILE..."
+    )
 PY
 [[ -n "$POLICY_PY" ]] || die "The embedded policy program is empty."
 
+# The sha256 of each render, as the renderer printed it for the bytes it validated and wrote.
+# The text shown before the sudo step and each staged root-owned copy are checked against
+# these, so what is installed is what was validated (and, for the local parts, shown).
+SHA_CLAUDE=""
+SHA_CODEX=""
+SHA_DROPIN=""
 if [[ "$mode" != suspend ]]; then
-  python3 -I - render "$CATALOGUE" "$tmpdir" "$LOCAL_FILE" <<<"$POLICY_PY" ||
+  if ! render_out="$(python3 -I - render "$CATALOGUE" "$tmpdir" "$LOCAL_FILE" <<<"$POLICY_PY")"; then
+    [[ "$mode" != check ]] ||
+      die "Cannot check the agent policy: the catalogue or the machine-local MCP file was refused (above); nothing was changed."
     die "Refusing to install an agent policy; nothing was changed."
+  fi
+  while IFS=' ' read -r name sha; do
+    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "The renderer printed no valid sha256 for '$name'."
+    case "$name" in
+      managed-settings.json) SHA_CLAUDE="$sha" ;;
+      requirements.toml) SHA_CODEX="$sha" ;;
+      50-local.json) SHA_DROPIN="$sha" ;;
+      *) die "The renderer printed an unknown file: $name" ;;
+    esac
+  done <<<"$render_out"
+  [[ -n "$SHA_CLAUDE" && -n "$SHA_CODEX" ]] || die "The renderer printed no sha256 for its renders."
 fi
 
 rendered() { printf '%s/%s\n' "$tmpdir" "$(basename "$1")"; }
 # The local file declares at least one server: the render has a drop-in.
-have_local() { [[ -f "$tmpdir/50-local.json" ]]; }
+have_local() { [[ -n "$SHA_DROPIN" ]]; }
+CODEX_DIR="$(dirname "$CODEX_FILE")"
 
 # Any drop-in but ours, dotfiles included, into OTHER_DROPINS. Claude Code merges every
 # managed-settings.d/*.json, so one can widen the allowlist or turn
@@ -642,6 +729,7 @@ check_claude_extras() {
     status=1
   fi
   python3 -I - dir-problems "$ROOT_UID" "$CLAUDE_DIR" "$DROPIN_DIR" <<<"$POLICY_PY" || status=1
+  python3 -I - file-problems "$ROOT_UID" "$CLAUDE_FILE" "$DROPIN" <<<"$POLICY_PY" || status=1
   return "$status"
 }
 
@@ -653,20 +741,30 @@ if [[ "$mode" == check ]]; then
       drift=1
       continue
     fi
+    source_text="mcp/catalogue.json"
+    if [[ "$target" == "$CODEX_FILE" ]] && have_local; then
+      source_text="mcp/catalogue.json and $LOCAL_FILE"
+    fi
     if [[ ! -e "$target" ]]; then
       printf 'drift: %s is missing\n' "$target"
       drift=1
     elif ! cmp -s "$(rendered "$target")" "$target"; then
-      printf 'drift: %s differs from the render of mcp/catalogue.json\n' "$target"
+      printf 'drift: %s differs from the render of %s\n' "$target" "$source_text"
       # Files are 0644, so no sudo; at most 20 lines, the rest is one `diff` away.
       diff -u "$(rendered "$target")" "$target" | head -n 20 || true
       drift=1
     fi
     if [[ "$target" == "$CLAUDE_FILE" ]]; then
       check_claude_extras || drift=1
+    else
+      python3 -I - dir-problems "$ROOT_UID" "$CODEX_DIR" <<<"$POLICY_PY" || drift=1
+      python3 -I - file-problems "$ROOT_UID" "$CODEX_FILE" <<<"$POLICY_PY" || drift=1
     fi
   done
-  in_place="${targets[*]}"
+  # Joined with printf: common.sh sets IFS to newline and tab, so "${targets[*]}" would not
+  # put the files on one line.
+  in_place="$(printf '%s ' "${targets[@]}")"
+  in_place="${in_place% }"
   if have_local && [[ ",$profiles," == *,ai-agents,* ]]; then
     in_place+=" $DROPIN"
   fi
@@ -676,16 +774,36 @@ fi
 
 require_not_root
 
-# STAGED names the staged drop-in (50-local.json.new) from its install until it is moved
-# into place. The EXIT trap removes it, so neither a failure nor an interruption leaves one.
-STAGED=""
+# STAGED lists each <file>.new from its staging install until it is moved into place. The
+# EXIT trap removes what is left, so neither a refusal nor an interruption leaves one. Only a
+# file that exists is removed: Ctrl-C at the password prompt of a staging install created
+# nothing, and another sudo call there would only ask for the password again.
+STAGED=()
 remove_staged() {
-  [[ -n "$STAGED" ]] || return 0
-  sudo rm -f -- "$STAGED" || return 1
-  STAGED=""
+  local file
+  local -a keep=()
+  for file in ${STAGED[@]+"${STAGED[@]}"}; do
+    [[ -e "$file" || -L "$file" ]] || continue
+    sudo rm -f -- "$file" || keep+=("$file")
+  done
+  STAGED=(${keep[@]+"${keep[@]}"})
+  ((${#STAGED[@]} == 0))
+}
+unstage() {
+  local file
+  local -a keep=()
+  for file in ${STAGED[@]+"${STAGED[@]}"}; do
+    [[ "$file" == "$1" ]] || keep+=("$file")
+  done
+  STAGED=(${keep[@]+"${keep[@]}"})
 }
 cleanup() {
-  remove_staged || warn "Could not remove $STAGED; remove it by hand."
+  local file
+  if ! remove_staged; then
+    for file in "${STAGED[@]}"; do
+      warn "Could not remove $file; remove it by hand."
+    done
+  fi
   rm -rf "$tmpdir"
 }
 trap cleanup EXIT
@@ -697,14 +815,22 @@ trap 'exit 129' HUP
 backup_path() {
   local backup
   backup="$1.backup.$(date -u +%Y%m%dT%H%M%SZ)"
-  [[ ! -e "$backup" ]] || die "$backup already exists; re-run in a second so no backup is overwritten."
+  [[ ! -e "$backup" && ! -L "$backup" ]] || die "$backup already exists; re-run in a second so no backup is overwritten."
   printf '%s\n' "$backup"
 }
 
+# A copy, root's and 0644 whatever the old file's mode was, so a backup never stays group- or
+# world-writable. A symlink is backed up as the symlink: copying it would copy what it points
+# at, as root, into a file anyone can read.
 back_up() {
-  local file="$1" backup
+  local file="$1" backup target
   backup="$(backup_path "$file")" || exit 1
-  sudo cp -p "$file" "$backup"
+  if [[ -L "$file" ]]; then
+    target="$(readlink -- "$file")" || die "Cannot read the symlink $file."
+    sudo ln -s -- "$target" "$backup"
+  else
+    sudo install -m 0644 "$file" "$backup"
+  fi
   warn "Backed up $file to $backup. This file is owned whole by script/agent-policy: other keys in it survive only in the backup."
 }
 
@@ -721,23 +847,76 @@ if [[ "$mode" == suspend ]]; then
   exit 0
 fi
 
-# The bytes of the drop-in render, read once: printed, hashed, and compared with the staged
-# root-owned copy, so what is installed is exactly what was shown. Called directly.
-DROPIN_TEXT=""
-DROPIN_SHA=""
-read_dropin() {
-  DROPIN_TEXT="$(cat -- "$tmpdir/50-local.json" && printf x)" || die "Cannot read the rendered drop-in."
-  DROPIN_TEXT="${DROPIN_TEXT%x}"
-  DROPIN_SHA="$(printf '%s' "$DROPIN_TEXT" |
-    python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" ||
-    die "Cannot hash the rendered drop-in."
-  [[ "$DROPIN_SHA" =~ ^[0-9a-f]{64}$ ]] || die "The rendered drop-in has no valid sha256."
+# The policy directories this run installs into. Each must be root-owned and writable by
+# root alone: a writer there could swap a staged file or add a drop-in. Checked before the
+# first sudo call, and again once missing ones are created, before anything is staged.
+POLICY_DIRS=()
+for target in "${targets[@]}"; do
+  if [[ "$target" == "$CLAUDE_FILE" ]]; then
+    POLICY_DIRS+=("$CLAUDE_DIR" "$DROPIN_DIR")
+  else
+    POLICY_DIRS+=("$CODEX_DIR")
+  fi
+done
+check_dirs() {
+  local problems
+  if ! problems="$(python3 -I - dir-problems "$ROOT_UID" "${POLICY_DIRS[@]}" <<<"$POLICY_PY")"; then
+    die "Refusing to install into a policy directory another user can write to; nothing was installed:"$'\n'"${problems//drift: /  }"
+  fi
 }
 
-# Before any sudo call: the entries the drop-in allows and how they differ from what is
-# installed now (on resume, from the drop-in that was suspended).
+# Does an installed file need the render: missing, different, or not a 0644 root-owned
+# regular file (what --check reports)? Returns 0 when it does.
+needs_install() {
+  local installed="$1" render="$2"
+  [[ -e "$installed" ]] || return 0
+  cmp -s "$render" "$installed" || return 0
+  ! python3 -I - file-problems "$ROOT_UID" "$installed" <<<"$POLICY_PY" >/dev/null
+}
+
+# What this run changes. Decided first, so both local displays precede every sudo call.
+NEED_MAIN=0
+NEED_DROPIN=0
+REMOVE_DROPIN=0
+NEED_CODEX=0
+for target in "${targets[@]}"; do
+  [[ ! -d "$target" ]] || die "$target is a directory; expected the policy file."
+  if [[ "$target" == "$CLAUDE_FILE" ]]; then
+    [[ ! -d "$DROPIN" ]] || die "$DROPIN is a directory; expected the drop-in file."
+    if needs_install "$CLAUDE_FILE" "$(rendered "$CLAUDE_FILE")"; then NEED_MAIN=1; fi
+    if have_local; then
+      if needs_install "$DROPIN" "$tmpdir/50-local.json"; then NEED_DROPIN=1; fi
+    elif [[ -e "$DROPIN" || -L "$DROPIN" ]]; then
+      REMOVE_DROPIN=1
+    fi
+    if ((NEED_MAIN + NEED_DROPIN + REMOVE_DROPIN == 0)) && ! is_suspended; then
+      log "$CLAUDE_FILE already in place."
+    fi
+  elif needs_install "$CODEX_FILE" "$(rendered "$CODEX_FILE")"; then
+    NEED_CODEX=1
+  else
+    log "$CODEX_FILE already in place."
+  fi
+done
+check_dirs
+
+# The bytes of a render, read once and checked against the sha256 the renderer printed for
+# what it validated: the text shown is the validated text. Sets RENDER_TEXT; called directly.
+RENDER_TEXT=""
+read_render() {
+  local file="$1" want="$2" got
+  RENDER_TEXT="$(cat -- "$file" && printf x)" || die "Cannot read the render $file."
+  RENDER_TEXT="${RENDER_TEXT%x}"
+  got="$(printf '%s' "$RENDER_TEXT" |
+    python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" ||
+    die "Cannot hash the render $file."
+  [[ "$got" == "$want" ]] || die "The render $file changed after it was validated; nothing was installed."
+}
+
+# The entries the drop-in allows and how they differ from what is installed now (on resume,
+# from the drop-in that was suspended).
 show_dropin() {
-  local base=/dev/null file
+  local text="$1" base=/dev/null file
   if is_suspended; then
     for file in "$SUSPENDED_DIR"/50-local.json.*; do
       [[ ! -f "$file" ]] || base="$file"
@@ -745,117 +924,111 @@ show_dropin() {
   fi
   [[ "$base" != /dev/null || ! -f "$DROPIN" ]] || base="$DROPIN"
   printf 'Claude Code drop-in %s, from %s, allows:\n' "$DROPIN" "$LOCAL_FILE"
-  printf '%s' "$DROPIN_TEXT"
+  printf '%s' "$text"
   printf 'Changes from %s (- installed, + to install):\n' "$base"
-  diff -u --label "$base" --label "$DROPIN" "$base" <(printf '%s' "$DROPIN_TEXT") || true
+  diff -u --label "$base" --label "$DROPIN" "$base" <(printf '%s' "$text") || true
   printf 'These entries widen the allowlist on this machine.\n'
 }
 
-machine_local_section() {
-  [[ ! -f "$1" ]] || sed -n '/^# machine-local: from /,$p' "$1"
-}
+machine_local_section() { sed -n '/^# machine-local: from /,$p'; }
 
 show_codex_local() {
+  local text="$1" installed=/dev/null
+  [[ ! -f "$CODEX_FILE" ]] || installed="$CODEX_FILE"
   printf 'Codex %s, machine-local section from %s:\n' "$CODEX_FILE" "$LOCAL_FILE"
-  machine_local_section "$(rendered "$CODEX_FILE")"
+  printf '%s' "$text" | machine_local_section
   printf 'Changes from %s (- installed, + to install):\n' "$CODEX_FILE"
   diff -u --label "$CODEX_FILE (installed)" --label "$CODEX_FILE (to install)" \
-    <(machine_local_section "$CODEX_FILE") <(machine_local_section "$(rendered "$CODEX_FILE")") || true
+    <(machine_local_section <"$installed") <(printf '%s' "$text" | machine_local_section) || true
   printf 'These entries widen the allowlist on this machine.\n'
 }
 
-install_claude() {
-  local need_main=0 need_dropin=0 remove_dropin=0 backup
-  [[ ! -d "$CLAUDE_FILE" ]] || die "$CLAUDE_FILE is a directory; expected the policy file."
-  [[ ! -d "$DROPIN" ]] || die "$DROPIN is a directory; expected the drop-in file."
-  if [[ ! -e "$CLAUDE_FILE" ]] || ! cmp -s "$(rendered "$CLAUDE_FILE")" "$CLAUDE_FILE"; then
-    need_main=1
-  fi
-  if have_local; then
-    if [[ ! -e "$DROPIN" ]] || ! cmp -s "$tmpdir/50-local.json" "$DROPIN"; then
-      need_dropin=1
-    fi
-  elif [[ -e "$DROPIN" || -L "$DROPIN" ]]; then
-    remove_dropin=1
-  fi
-  if ((need_main + need_dropin + remove_dropin == 0)) && ! is_suspended; then
-    log "$CLAUDE_FILE already in place."
-    return 0
-  fi
-  if ((need_dropin)); then
-    read_dropin
-    show_dropin
-  fi
+# Before any sudo call of the run: both machine-local displays, from the validated bytes.
+if ((NEED_DROPIN)); then
+  read_render "$tmpdir/50-local.json" "$SHA_DROPIN"
+  show_dropin "$RENDER_TEXT"
+fi
+if ((NEED_CODEX)) && have_local; then
+  read_render "$(rendered "$CODEX_FILE")" "$SHA_CODEX"
+  show_codex_local "$RENDER_TEXT"
+fi
 
+# Stage one render as a root-owned <file>.new and have root check it: the sha256 the
+# renderer printed, a 0644 root-owned regular file, not a symlink (and, for the drop-in, a
+# plain allowlist). A refusal removes every staged file and installs nothing.
+stage() {
+  local file="$1" render="$2" sha="$3" kind="$4"
+  STAGED+=("$file.new")
+  sudo install -m 0644 "$render" "$file.new"
+  if ! sudo python3 -I - check-staged "$file.new" "$sha" "$ROOT_UID" "$kind" <<<"$POLICY_PY"; then
+    remove_staged ||
+      die "The staged $file.new failed its check and could not be removed; remove it by hand. Nothing was installed."
+    die "The staged $file.new failed its check and was removed; nothing was installed."
+  fi
+}
+
+# Move a checked <file>.new into place, after backing up what it replaces.
+commit() {
+  local file="$1"
+  if [[ -e "$file" || -L "$file" ]]; then
+    back_up "$file"
+  fi
+  sudo mv -- "$file.new" "$file"
+  unstage "$file.new"
+}
+
+# A drop-in to move aside, or a suspension to clear, means the Claude Code directory exists.
+if ((NEED_MAIN + NEED_DROPIN)); then
   [[ -d "$CLAUDE_DIR" ]] || sudo install -d -m 0755 "$CLAUDE_DIR"
-  # The drop-in is staged and checked first, so a refused one leaves everything as it was.
-  if ((need_dropin)); then
-    [[ -d "$DROPIN_DIR" ]] || sudo install -d -m 0755 "$DROPIN_DIR"
-    STAGED="$DROPIN.new"
-    sudo install -m 0644 "$tmpdir/50-local.json" "$DROPIN.new"
-    if ! sudo python3 -I - check-dropin "$DROPIN.new" "$DROPIN_SHA" <<<"$POLICY_PY"; then
-      remove_staged ||
-        die "The staged drop-in $DROPIN.new failed its check and could not be removed; remove it by hand. Nothing was installed for Claude Code."
-      die "The staged drop-in $DROPIN.new failed its check and was removed; nothing was installed for Claude Code."
-    fi
-  fi
-  if ((need_main)); then
-    if [[ -e "$CLAUDE_FILE" || -L "$CLAUDE_FILE" ]]; then
-      back_up "$CLAUDE_FILE"
-    fi
-    sudo install -m 0644 "$(rendered "$CLAUDE_FILE")" "$CLAUDE_FILE"
-    log "Wrote $CLAUDE_FILE"
-    log "Claude Code now runs only the catalogue's MCP servers; others, plugin servers and URLs not in the catalogue included, are refused. See docs/OPERATIONS.md, \"Agent policy\"."
-  fi
-  if ((need_dropin)); then
-    if [[ -e "$DROPIN" || -L "$DROPIN" ]]; then
-      back_up "$DROPIN"
-    fi
-    sudo mv -- "$DROPIN.new" "$DROPIN"
-    STAGED=""
-    log "Wrote $DROPIN: Claude Code also allows the machine-local servers of $LOCAL_FILE."
-  elif ((remove_dropin)); then
-    backup="$(backup_path "$DROPIN")" || exit 1
-    sudo mv -- "$DROPIN" "$backup"
-    warn "No local file declares servers ($LOCAL_FILE), so $DROPIN was moved to $backup."
-  fi
-  if is_suspended; then
-    sudo rm -r -- "$SUSPENDED_DIR"
-    log "Cleared the suspension: Claude Code's MCP policy is in force again."
-  fi
+fi
+if ((NEED_DROPIN)); then
+  [[ -d "$DROPIN_DIR" ]] || sudo install -d -m 0755 "$DROPIN_DIR"
+fi
+if ((NEED_CODEX)); then
+  [[ -d "$CODEX_DIR" ]] || sudo install -d -m 0755 "$CODEX_DIR"
+fi
+check_dirs
+
+# Every file is staged and checked before any is moved, so a refused one changes nothing.
+if ((NEED_DROPIN)); then
+  stage "$DROPIN" "$tmpdir/50-local.json" "$SHA_DROPIN" dropin
+fi
+if ((NEED_MAIN)); then
+  stage "$CLAUDE_FILE" "$(rendered "$CLAUDE_FILE")" "$SHA_CLAUDE" managed
+fi
+if ((NEED_CODEX)); then
+  stage "$CODEX_FILE" "$(rendered "$CODEX_FILE")" "$SHA_CODEX" codex
+fi
+
+if ((NEED_MAIN)); then
+  commit "$CLAUDE_FILE"
+  log "Wrote $CLAUDE_FILE"
+  log "Claude Code now runs only the catalogue's MCP servers; others, plugin servers and URLs not in the catalogue included, are refused. See docs/OPERATIONS.md, \"Agent policy\"."
+fi
+if ((NEED_DROPIN)); then
+  commit "$DROPIN"
+  log "Wrote $DROPIN: Claude Code also allows the machine-local servers of $LOCAL_FILE."
+elif ((REMOVE_DROPIN)); then
+  backup="$(backup_path "$DROPIN")" || exit 1
+  sudo mv -- "$DROPIN" "$backup"
+  # The directory is root's alone (checked above), so this is the file that was moved.
+  [[ -L "$backup" ]] || sudo chmod 0644 "$backup"
+  warn "No local file declares servers ($LOCAL_FILE), so $DROPIN was moved to $backup."
+fi
+if [[ ",$profiles," == *,ai-agents,* ]] && is_suspended; then
+  sudo rm -r -- "$SUSPENDED_DIR"
+  log "Cleared the suspension: Claude Code's MCP policy is in force again."
+fi
+if ((NEED_CODEX)); then
+  commit "$CODEX_FILE"
+  log "Wrote $CODEX_FILE"
+  log "Codex now enables only MCP servers whose table name and identity (executable and args, or URL) match the catalogue; others are disabled. See docs/OPERATIONS.md, \"Agent policy\"."
+fi
+if [[ ",$profiles," == *,ai-agents,* ]]; then
   find_other_dropins
   [[ -z "$OTHER_DROPINS" ]] ||
     warn "Other drop-ins in $DROPIN_DIR also widen the policy: $OTHER_DROPINS. --check fails until they are removed."
-}
-
-install_codex() {
-  local source_file dir
-  source_file="$(rendered "$CODEX_FILE")"
-  dir="$(dirname "$CODEX_FILE")"
-  [[ ! -d "$CODEX_FILE" ]] || die "$CODEX_FILE is a directory; expected the policy file."
-  if [[ -e "$CODEX_FILE" ]] && cmp -s "$source_file" "$CODEX_FILE"; then
-    log "$CODEX_FILE already in place."
-    return 0
-  fi
-  if have_local; then
-    show_codex_local
-  fi
-  [[ -d "$dir" ]] || sudo install -d -m 0755 "$dir"
-  if [[ -e "$CODEX_FILE" || -L "$CODEX_FILE" ]]; then
-    back_up "$CODEX_FILE"
-  fi
-  sudo install -m 0644 "$source_file" "$CODEX_FILE"
-  log "Wrote $CODEX_FILE"
-  log "Codex now enables only MCP servers whose table name and identity (executable and args, or URL) match the catalogue; others are disabled. See docs/OPERATIONS.md, \"Agent policy\"."
-}
-
-for target in "${targets[@]}"; do
-  if [[ "$target" == "$CLAUDE_FILE" ]]; then
-    install_claude
-  else
-    install_codex
-  fi
-done
+fi
 if [[ "$mode" == resume ]]; then
   success "Resumed Claude Code's MCP policy. Restart any running Claude Code for it to take effect."
 fi

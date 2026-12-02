@@ -418,12 +418,16 @@ packages") and `./script/verify` checks it. What is installed where:
 | `ai-agents` | `/etc/claude-code/managed-settings.json` | Claude Code |
 | `dev` | `/etc/codex/requirements.toml` | Codex |
 
-Both are rendered from `mcp/catalogue.json` (ADR-019), mode `0644 root:root`. A changed
-existing file is first copied to `<file>.backup.<UTC timestamp>`, with a warning; nothing
-is deleted. Each file is owned whole by the script: any other key in it survives only in
+Both are rendered from `mcp/catalogue.json` (ADR-019), mode `0644 root:root`. Each is
+staged as `<file>.new` and checked as root (its hash, owner, mode, not a symlink) before it
+is moved into place, and apply refuses a policy directory another user can write to. A changed
+existing file is first copied to `<file>.backup.<UTC timestamp>` (root's, `0644`), with a
+warning; nothing is deleted. Each file is owned whole by the script: any other key in it survives only in
 the backup. Extra Claude Code settings belong in `/etc/claude-code/managed-settings.d/`.
 `./script/agent-policy --profiles CSV --check` reports drift (with up to 20 lines of
-`diff -u` for a differing file) and exits 1 without sudo. It needs python3 3.11+,
+`diff -u` for a differing file, and a file that is a symlink, not root's or not `0644`) and
+exits 1 without sudo. `./script/verify` runs it with the test-only `AGENT_POLICY_*`
+overrides unset, all but `AGENT_POLICY_LOCAL`. It needs python3 3.11+,
 installed by `apt/base.list`; on a bare machine `--check` says it cannot check yet.
 
 **Effect on existing servers.** After the first apply, every Claude Code MCP server
@@ -475,8 +479,8 @@ never in the repository. It is a JSON array in the catalogue's shape; `source` m
 
 Rules: the catalogue's, plus `http` only for `127.0.0.1`, `localhost` or `[::1]` with an
 explicit port, and a name must not equal a catalogue name. The file must be owned by you and
-not writable by group or others. `policy apply` shows the entries it will allow and a diff
-against the installed drop-in before the sudo prompt, then installs
+not writable by group or others. `policy apply` shows the entries it will allow, for Claude
+Code and for Codex, each with a diff against what is installed, before the sudo prompt, then installs
 `/etc/claude-code/managed-settings.d/50-local.json` and appends the tables to Codex's
 `requirements.toml`. Remove the file (or empty it) and re-apply to stop allowing them. An
 invalid file installs nothing and names the entry. `policy verify` also fails on any other
@@ -527,7 +531,9 @@ the old mcp-remote authorization under Connected apps in your Atlassian account 
 `./script/mcp versions` shows what is behind (and setup-dev-mac's `update-report` flags it).
 `./script/mcp repin NAME` rewrites the pin in `mcp/catalogue.json` and in both golden files,
 runs `tests/agent-policy.sh` and `tests/update-report.sh`, restores everything if either
-fails, never commits, and prints the same change for setup-dev-mac and setup-dev-win. Then
+fails, never commits, and prints the same change for setup-dev-mac and setup-dev-win.
+setup-dev-win's `mcp\catalogue.json`, and so "identical across the three repositories"
+(AGENTS.md), hold once its `mcp-command` branch merges. Then
 `./script/mcp policy apply` and `./script/verify`. Until the Mac repins too, `update-report`
 reports the difference.
 
