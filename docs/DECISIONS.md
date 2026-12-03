@@ -1041,3 +1041,15 @@ entering a tracked file, and a way to set the policy aside briefly and put it ba
 Rejected: everything in the catalogue (private hosts and paths in a tracked file, and every
 machine allowing every project's servers); dropping `allowManagedMcpServersOnly` so user
 settings can add entries (any config file could then widen the policy); suspending Codex too.
+
+## ADR-026: Backup is a runbook
+
+Status: accepted, 2026-12-03.
+
+The `backup` profile (restic, rclone) stays in the default set, as on the Mac (setup-dev-mac
+ADR-018); setup-dev-win joins it (its ADR-034). The workflow is a runbook in
+`docs/OPERATIONS.md` (Backup), not a script: restic over the `$HOME` state that is not in git
+(gnupg, age keys, atuin, kube config), since code lives in git. On WSL the distro's disaster
+image is setup-dev-win's `wsl --export`, and the Windows side backs up the Windows profile and
+`D:`. Backend credentials stay in rclone's config and the repository password in the password
+manager; neither is ever in this repository. Nothing is scheduled; that stays with the operator.

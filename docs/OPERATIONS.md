@@ -546,6 +546,47 @@ reports the difference.
 3. An unlisted server in `~/.codex/config.toml` is reported disabled by Codex.
 4. The ADR-025 checks: see TASKS.
 
+## Backup
+
+The `backup` profile (default) installs `restic` and `rclone`. Nothing is configured or
+scheduled: this section is the whole workflow (ADR-026). Code lives in git, so back up only
+the `$HOME` state that is nowhere else. On WSL, the Windows side backs up the Windows profile
+and `D:`, and an occasional `wsl --export` of the distro is the disaster image (setup-dev-win's
+runbook).
+
+Store the repository password in the password manager before creating the repository. Losing
+it makes every backup unrecoverable. Backend credentials stay in rclone's own config, never in
+this repository.
+
+```bash
+rclone config                                    # configure the off-site backend
+export RESTIC_REPOSITORY="rclone:remote:$(hostname)-home"
+restic init
+```
+
+Back up, then verify. Paths that do not exist on this machine are skipped with a warning:
+
+```bash
+restic backup \
+  ~/.gnupg \
+  ~/.config/sops/age \
+  ~/.local/share/atuin ~/.config/atuin \
+  ~/.kube \
+  --exclude-caches --exclude "$HOME/.kube/cache"
+restic check --read-data-subset=5%
+```
+
+Add any other state you keep outside git, such as notes or project `.env` files. Run a
+restore drill into a scratch directory before relying on the repository, and repeat it
+periodically. An untested backup is not a backup.
+
+```bash
+restic restore latest --target /tmp/restore-drill
+```
+
+Schedule it (a systemd user timer or cron) only after the manual workflow is proven, and keep
+it under your own control rather than adding it to this repository.
+
 ## Re-running safely
 
 `./bootstrap apply` is safe to re-run and converges on the same state, but it is not
