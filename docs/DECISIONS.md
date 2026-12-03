@@ -1053,3 +1053,15 @@ ADR-018); setup-dev-win joins it (its ADR-034). The workflow is a runbook in
 image is setup-dev-win's `wsl --export`, and the Windows side backs up the Windows profile and
 `D:`. Backend credentials stay in rclone's config and the repository password in the password
 manager; neither is ever in this repository. Nothing is scheduled; that stays with the operator.
+
+## ADR-027: No local-llm profile; the relay is always installed
+
+Status: accepted, 2026-12-03. Closes W7b.
+
+Spec 8.2 placed `llm-relay` under a `local-llm` profile for the WSL target. Operator decision:
+no such profile. socat (`apt/base.list`) and `llm-relay` (`~/.local/bin`, ADR-013, ADR-024)
+stay installed on every machine: socat is small, and the relay listens on nothing until the
+operator runs it, so a profile would add a catalogue entry, a target rule and a migration for
+existing distros while removing nothing that runs. LM Studio itself stays on Windows
+(setup-dev-win's `local-llm` profile). On plain Linux the relay is inert: it refuses to start,
+saying Windows PowerShell was not found and that it runs inside WSL only.
