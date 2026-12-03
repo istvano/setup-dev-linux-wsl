@@ -48,7 +48,7 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
       both printed the model list. The pod's first try, seconds after `k3d cluster create`,
       failed with `Could not resolve host`; `http://172.30.0.1:1234` worked at once and the name
       resolved once CoreDNS had reloaded (OPERATIONS, "LM Studio from WSL").
-- [ ] W7b (both repositories): the rest of W7, backup and runbooks, `local-llm` profile (spec 8.2).
+- [ ] W7b: the `local-llm` profile (spec 8.2). The backup runbook is done (ADR-026).
 
 ## Milestone 1 follow-ups
 
