@@ -48,7 +48,6 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
       both printed the model list. The pod's first try, seconds after `k3d cluster create`,
       failed with `Could not resolve host`; `http://172.30.0.1:1234` worked at once and the name
       resolved once CoreDNS had reloaded (OPERATIONS, "LM Studio from WSL").
-- [ ] W7b: the `local-llm` profile (spec 8.2). The backup runbook is done (ADR-026).
 
 ## Milestone 1 follow-ups
 
@@ -142,5 +141,4 @@ Tests and CI:
       `claude mcp add --transport http probe https://example.com/mcp` is still refused. Also:
       whether Claude Code in WSL reads the Windows `managed-settings.d` (a server only in
       `mcp-local.json` here, and not in setup-dev-win's, shows it); `script/mcp install` registers
-      in both Claude Code and Codex and Codex does not disable the entries; and which of
-      context7's two URLs Claude Code matches (the unused entry is then removed).
+      in both Claude Code and Codex and Codex does not disable the entries.
