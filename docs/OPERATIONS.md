@@ -491,6 +491,30 @@ On WSL, Claude Code in `dev` follows the Windows policy and its drop-ins
 WSL also goes in setup-dev-win's local file. Whether WSL's Claude Code reads the Windows
 `managed-settings.d` is still to be confirmed (TASKS).
 
+### Servers a project brings (ADR-028)
+
+Claude Code's allowlist is a soft one, so a project allows its own server without `sudo`
+and without `policy apply`. Define the server in the project's `.mcp.json`, then add a
+matching entry under `allowedMcpServers` in the project's `.claude/settings.json`, or in
+`.claude/settings.local.json` when the command holds a machine path:
+
+```json
+{
+  "allowedMcpServers": [
+    { "serverCommand": ["/path/to/server", "serve", "--workspace", "/path/to/project"] }
+  ]
+}
+```
+
+Use `serverCommand` (the exact command and every argument, in order) or `serverUrl`. A
+`serverName` entry does nothing: the managed list has command and URL entries, so Claude
+Code matches stdio servers by command only and remote servers by URL only. Nothing here
+validates a project's entry, so pin a resolver spec yourself, and read the
+`allowedMcpServers` block of a repository you did not write before starting a session in it.
+
+This is Claude Code only. Codex's `requirements.toml` stays strict: a project server Codex
+should load still goes in the machine-local file.
+
 ### Suspending the policy
 
 `./script/mcp policy suspend` moves Claude Code's managed file and drop-in into

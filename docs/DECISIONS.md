@@ -1065,3 +1065,31 @@ operator runs it, so a profile would add a catalogue entry, a target rule and a 
 existing distros while removing nothing that runs. LM Studio itself stays on Windows
 (setup-dev-win's `local-llm` profile). On plain Linux the relay is inert: it refuses to start,
 saying Windows PowerShell was not found and that it runs inside WSL only.
+
+## ADR-028: Claude Code's MCP allowlist is a soft one
+
+Status: accepted, 2026-12-11, at the operator's explicit request. Follows setup-dev-mac's
+ADR-061. Reverses the third rejection in ADR-025 and item 3 of ADR-019 where it says
+`allowManagedMcpServersOnly: true`; the entry rules of both are unchanged.
+
+`script/agent-policy` renders `"allowManagedMcpServersOnly": false`, written out. Claude Code
+then merges `allowedMcpServers` entries from user, project and local settings into the managed
+list (`code.claude.com/docs/en/managed-mcp.md`, read 2026-12-11), so a project allows its own
+server from its own `.claude/settings.json` or `.claude/settings.local.json`. The reason is the
+Mac's: a project server is an absolute command with the project's path as an argument, and
+each one needed a machine-local entry and a `sudo` apply.
+
+Given up: the allowlist is no longer a boundary. Any settings file Claude Code reads can add
+an entry, a cloned repository's included, and nothing validates such an entry, so the pinning
+rule binds only the catalogue and the local file. ADR-025 rejected this for that reason; the
+operator accepts it.
+
+Kept: a server no entry matches still does not load. `serverName` is still refused in the
+catalogue and the local file, and does nothing in a project either, because the managed list
+has `serverCommand` and `serverUrl` entries and a name match counts only when the list has
+none of that kind. `--check` still fails on any other drop-in. The render is again the Mac's,
+byte for byte. Codex is unchanged: `requirements.toml` has no such switch and stays strict.
+
+On WSL in `dev`, Claude Code follows the Windows policy, so setup-dev-win's ADR for the same
+change is the one that takes effect there. Not verified: that project-scope entries merge as
+the page says has been read, not observed.

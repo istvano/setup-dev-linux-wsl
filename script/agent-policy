@@ -21,9 +21,11 @@
 # or project) is validated and never rendered. The operator still adds the servers they want
 # (`claude mcp add`, ~/.codex/config.toml); the policy only bounds what may be added.
 #
-# Claude Code: `allowManagedMcpServersOnly: true` makes this file's `allowedMcpServers`
-# the only allowlist; a `serverCommand` entry matches the command and every argument
-# exactly, in order, and a `serverUrl` entry matches its URL. The file carries exactly the
+# Claude Code: `allowManagedMcpServersOnly: false`, written out (ADR-028), makes this
+# file's `allowedMcpServers` a soft allowlist: entries in user, project and local settings
+# merge into it, which is how a project allows its own server. A `serverCommand` entry
+# matches the command and every argument exactly, in order, and a `serverUrl` entry matches
+# its URL. The file carries exactly the
 # Mac's three keys, in the Mac's format, so it is byte for byte the Mac's
 # mcp/managed-settings.json.
 #
@@ -86,7 +88,7 @@
 # files are mode 0644, owned by root (sudo install). An existing file that differs is first
 # copied to <file>.backup.<UTC yyyymmddThhmmssZ>, mode 0644 (a symlink is kept as the
 # symlink); a drop-in no longer declared is moved there, then made 0644. --check also fails
-# on any other managed-settings.d/*.json (each one can widen the allowlist or lift
+# on any other managed-settings.d/*.json (each one can widen the allowlist or change
 # allowManagedMcpServersOnly), on a policy directory that is not root-owned or is group- or
 # world-writable, and on an installed file that is a symlink, not root-owned or not 0644.
 #
@@ -486,7 +488,7 @@ def render(catalogue_path, outdir, local_path):
     if problems:
         report(f"{local_path}: the machine-local MCP file was refused; nothing is installed", problems)
 
-    claude = ["{", '  "allowManagedMcpServersOnly": true,']
+    claude = ["{", '  "allowManagedMcpServersOnly": false,']
     if catalogue:
         claude.append('  "allowedMcpServers": [')
         claude.append(",\n".join(claude_entry(e) for e in catalogue))
@@ -519,7 +521,7 @@ def render(catalogue_path, outdir, local_path):
 
     # Parse every render back and require it to say exactly what its source says.
     expected_claude = {
-        "allowManagedMcpServersOnly": True,
+        "allowManagedMcpServersOnly": False,
         "allowedMcpServers": [claude_allowed(e) for e in catalogue],
         "deniedMcpServers": [],
     }
@@ -694,8 +696,8 @@ have_local() { [[ -n "$SHA_DROPIN" ]]; }
 CODEX_DIR="$(dirname "$CODEX_FILE")"
 
 # Any drop-in but ours, dotfiles included, into OTHER_DROPINS. Claude Code merges every
-# managed-settings.d/*.json, so one can widen the allowlist or turn
-# allowManagedMcpServersOnly off. Called directly, never inside $(...).
+# managed-settings.d/*.json, so one can widen the allowlist or change
+# allowManagedMcpServersOnly. Called directly, never inside $(...).
 OTHER_DROPINS=""
 find_other_dropins() {
   OTHER_DROPINS=""

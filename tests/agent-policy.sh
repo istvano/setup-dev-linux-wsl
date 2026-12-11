@@ -439,7 +439,7 @@ run --profiles core,dev,ai-agents --check
 [[ "$STATUS" -eq 1 && "$(sudo_calls)" -eq 0 ]] || fail "--check on an edited install must exit 1 without sudo: $OUT"
 [[ "$OUT" == *"drift: $CLAUDE_FILE differs"* && "$OUT" == *"drift: $CODEX_FILE differs"* ]] ||
   fail "--check must report both files as differing: $OUT"
-[[ "$OUT" == *'--- '* && "$OUT" == *'+++ '* && "$OUT" == *'-  "allowManagedMcpServersOnly": true,'* ]] ||
+[[ "$OUT" == *'--- '* && "$OUT" == *'+++ '* && "$OUT" == *'-  "allowManagedMcpServersOnly": false,'* ]] ||
   fail "--check on a differing file must print a unified diff of rendered vs installed: $OUT"
 [[ "$(cat "$CLAUDE_FILE")" == '{"allowedMcpServers": []}' && -z "$(find "$tmp/etc" -name '*.backup.*')" ]] ||
   fail "--check must not touch an edited file"

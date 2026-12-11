@@ -168,7 +168,9 @@ Do not weaken these without explicit operator approval and a documented decision
 - No container receives the whole home directory, the SSH directory or all cloud
   credentials.
 - MCP servers are allowlisted by command or URL, never by name, and every package
-  spec carries an explicit version.
+  spec carries an explicit version. That binds the catalogue and the machine-local
+  file; Claude Code's allowlist is a soft one, so project and user settings may add
+  entries (ADR-028). Codex's stays strict.
 - No tool reports usage to its vendor where a verified opt-out exists (ADR-006).
   The shells carry exactly `HOMEBREW_NO_ANALYTICS=1`,
   `AZURE_CORE_COLLECT_TELEMETRY=false`, `CHECKPOINT_DISABLE=1` and
