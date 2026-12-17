@@ -8,23 +8,23 @@
 [mcp_servers.context7.identity]
 command = { executable = "npx", args = [
   { match = "exact", value = "-y" },
-  { match = "exact", value = "@upstash/context7-mcp@4.9.1" },
+  { match = "exact", value = "@upstash/context7-mcp@4.9.13" },
 ] }
 
 [mcp_servers.fetch.identity]
 command = { executable = "uvx", args = [
-  { match = "exact", value = "mcp-server-fetch@2026.11.27" },
+  { match = "exact", value = "mcp-server-fetch@2026.12.11" },
 ] }
 
 [mcp_servers.git.identity]
 command = { executable = "uvx", args = [
-  { match = "exact", value = "mcp-server-git@2026.11.27" },
+  { match = "exact", value = "mcp-server-git@2026.12.11" },
 ] }
 
 [mcp_servers.sequential-thinking.identity]
 command = { executable = "npx", args = [
   { match = "exact", value = "-y" },
-  { match = "exact", value = "@modelcontextprotocol/server-sequential-thinking@2.2.0" },
+  { match = "exact", value = "@modelcontextprotocol/server-sequential-thinking@2.2.1" },
 ] }
 
 [mcp_servers.atlassian.identity]
@@ -50,7 +50,7 @@ command = { executable = "npx", args = [
 [mcp_servers.playwright.identity]
 command = { executable = "npx", args = [
   { match = "exact", value = "-y" },
-  { match = "exact", value = "@playwright/mcp@0.0.86" },
+  { match = "exact", value = "@playwright/mcp@0.0.87" },
 ] }
 
 [mcp_servers.github.identity]
