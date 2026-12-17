@@ -254,6 +254,25 @@ Existing machines: run `./bootstrap apply --add-profiles runtime-docker` once (o
 recorded profiles do not include runtime-docker. To see whether the profile is already
 recorded: `chezmoi data | grep -A8 profiles`.
 
+### The Kubernetes inner loop: Tilt (ADR-029)
+
+The project owns its `Tiltfile` and its cluster definition; this repository installs only
+the binary.
+
+```bash
+kubectl config use-context k3d-<project>   # Tilt deploys to the CURRENT context
+tilt up                                    # watch, rebuild, redeploy
+tilt down                                  # remove what tilt up applied
+```
+
+The UI is at `http://localhost:10350`. On `--target wsl`, open that URL in the Windows
+browser: WSL's localhost forwarding carries it. Keep it on loopback: do not pass
+`--host 0.0.0.0` or set `TILT_HOST`, because the UI triggers rebuilds and shows logs that
+can contain secrets. Tilt refuses a context it does not recognise as a dev cluster unless
+the Tiltfile calls `allow_k8s_contexts()`; never add a shared or remote context there. A
+Tiltfile runs shell commands, so read a cloned project's Tiltfile before `tilt up`, and pin
+`ext://` extensions with `v1alpha1.extension_repo(name='default', url=..., ref=<tag>)`.
+
 ### L3 acceptance (by hand)
 
 On a fresh `dev` distro, before the first `./bootstrap apply`:

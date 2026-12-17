@@ -51,6 +51,11 @@ passphrase is closed: `script/identity` reports `not checked:` and never prompts
 
 ## Milestone 1 follow-ups
 
+- [ ] Tilt acceptance on WSL and Linux (ADR-029): run `tilt up` against a k3d cluster on
+      `k3d-lan`. Confirm the UI listens on loopback only (`ss -ltnp | grep 10350`),
+      that on `--target wsl` a Windows browser opens `http://localhost:10350`, that Tilt
+      reads the shared registry from the `local-registry-hosting` ConfigMap
+      (`tilt get cluster default`), and that `tilt down` removes what it applied.
 - [ ] Telemetry audit of GitHub Copilot CLI (ADR-016 item 11): find a documented,
       verified opt-out, then set it in the shell and record it in ADR-006, or record that
       none exists.

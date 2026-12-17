@@ -79,8 +79,8 @@ Status: accepted. Spec section 8.4. Carried from setup-dev-mac ADR-046.
 
 No tool reports usage to its vendor where a verified opt-out exists. Both shells
 carry exactly `HOMEBREW_NO_ANALYTICS=1`, `AZURE_CORE_COLLECT_TELEMETRY=false`,
-`CHECKPOINT_DISABLE=1` and `DO_NOT_TRACK=1`, and a test compares them. A variable
-nothing reads is worse than none.
+`CHECKPOINT_DISABLE=1`, `TILT_DISABLE_ANALYTICS=1` (added with Tilt by ADR-029) and
+`DO_NOT_TRACK=1`, and a test compares them. A variable nothing reads is worse than none.
 
 ## ADR-007: Login shell reported, never changed
 
@@ -1093,3 +1093,35 @@ byte for byte. Codex is unchanged: `requirements.toml` has no such switch and st
 On WSL in `dev`, Claude Code follows the Windows policy, so setup-dev-win's ADR for the same
 change is the one that takes effect there. Not verified: that project-scope entries merge as
 the page says has been read, not observed.
+
+## ADR-029: Tilt is the Kubernetes inner loop
+
+Status: accepted, 2026-12-17, at the operator's request. Follows setup-dev-mac's ADR-062.
+
+`brew "tilt"` joins `profiles/kubernetes.Brewfile`, so `--target wsl` and `--target linux`
+both get it. It comes from homebrew/core, is Apache-2.0, has no Homebrew dependencies, and
+has an `x86_64_linux` bottle (formulae.brew.sh, read 2026-12-17). The kubernetes profile
+could create, inspect and ship to clusters, but nothing closed the edit, rebuild, redeploy
+loop. The Homebrew formula follows the latest stable release, as ADR-011 requires.
+
+Placement: the Linux host. Tilt watches the project tree and drives `docker` and `kubectl`
+against the local k3d cluster, so a container would need the Docker socket, the kubeconfig
+and a source mount, which the security invariants refuse. The Tiltfile belongs to the
+project. Conflicts (ADR-008): none. `docker compose watch` stops at Compose, and Skaffold,
+DevSpace and Garden are not installed. The default render goes from 56 to 57 formulae,
+under the cap of 70, so this needs no ceiling decision, unlike on the Mac.
+
+Security, from Tilt's source, as recorded in setup-dev-mac ADR-062:
+
+- The UI and port-forwards bind `localhost` by default. On `--target wsl`, setup-dev-win's
+  `networkingMode=nat` with `localhostForwarding=true` should make the UI reachable from a
+  Windows browser at `http://localhost:10350` without widening the bind. Not observed yet;
+  tracked in `TASKS.md`. Do not pass `--host 0.0.0.0` or set `TILT_HOST` to get there.
+- Tilt deploys only to contexts it recognises as dev clusters (`k3d-*`, `kind-*` and
+  others); any other context fails unless the Tiltfile calls `allow_k8s_contexts`.
+- `TILT_DISABLE_ANALYTICS=1` in both shells (ADR-006). Tilt 0.38.0 reports nothing unless
+  `TILT_ANALYTICS_URL` is set; the variable pins that, and it overrides a Tiltfile's
+  `analytics_settings()`.
+- A Tiltfile is code: `local()` runs shell commands, and `load('ext://…')` fetches
+  extension code from `github.com/tilt-dev/tilt-extensions` at run time, unpinned unless
+  the project passes `ref`. Nothing in this repository runs `tilt up`.
