@@ -93,7 +93,7 @@ set -gx LESS -R
 
 # --- Telemetry opt-out (ADR-006) ---------------------------------------------
 #
-# The same four variables as dot_zshrc.tmpl, and they must stay the same four:
+# The same five variables as dot_zshrc.tmpl, and they must stay the same five:
 # tests/placement-policy.sh compares the two shells, because an opt-out that
 # depends on which shell you opened is not an opt-out. The reasoning for each one
 # is in dot_zshrc.tmpl and ADR-006; only variables whose effect was verified
@@ -101,6 +101,7 @@ set -gx LESS -R
 set -gx HOMEBREW_NO_ANALYTICS 1
 set -gx AZURE_CORE_COLLECT_TELEMETRY false
 set -gx CHECKPOINT_DISABLE 1
+set -gx TILT_DISABLE_ANALYTICS 1
 set -gx DO_NOT_TRACK 1
 
 # ripgrep reads its configuration ONLY through this variable — there is no default path it

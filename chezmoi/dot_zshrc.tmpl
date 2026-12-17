@@ -194,6 +194,11 @@ export AZURE_CORE_COLLECT_TELEMETRY=false
 # and report the current one on run. No profile here installs one yet; a project that
 # brings its own is covered without an edit.
 export CHECKPOINT_DISABLE=1
+# Tilt (kubernetes profile, ADR-029). Since 0.38.0 it reports nothing unless
+# TILT_ANALYTICS_URL is set; earlier releases asked in the web UI. Pinned anyway, because
+# a default is the vendor's to change. Read in internal/analytics/env.go, and it overrides
+# a Tiltfile's analytics_settings(), so a project cannot opt this machine back in.
+export TILT_DISABLE_ANALYTICS=1
 # consoledonottrack.com: an informal cross-tool convention, not a standard, and
 # honoured only by tools that chose to. It is set as a blanket signal for
 # anything that reads it, NOT as a substitute for the specific variables above.

@@ -195,7 +195,7 @@ chsh_code="$(code_lines "$LOGIN_HOOK" | grep -E '^[[:space:]]*(sudo[[:space:]]+)
 # normalised sets: `export X=1` and `set -gx X 1` both become `X=1`. Rendered, so
 # the assertion covers what lands in $HOME. The empty-set guard keeps the
 # comparison from passing trivially once both files lose the block.
-TELEMETRY_RE='HOMEBREW_NO_ANALYTICS|AZURE_CORE_COLLECT_TELEMETRY|CHECKPOINT_DISABLE|DO_NOT_TRACK'
+TELEMETRY_RE='HOMEBREW_NO_ANALYTICS|AZURE_CORE_COLLECT_TELEMETRY|CHECKPOINT_DISABLE|TILT_DISABLE_ANALYTICS|DO_NOT_TRACK'
 zsh_rendered="$(render linux.toml "$ZSHRC")"
 fish_rendered="$(render linux.toml "$FISHRC")"
 zsh_telemetry="$(grep -E "^[[:space:]]*export ($TELEMETRY_RE)=" <<<"$zsh_rendered" |
@@ -206,8 +206,8 @@ fish_telemetry="$(grep -E "^[[:space:]]*set -gx ($TELEMETRY_RE) " <<<"$fish_rend
   echo 'No telemetry opt-out variables found in the rendered zsh config.' >&2
   exit 1
 }
-[[ "$(wc -l <<<"$zsh_telemetry" | tr -d ' ')" == 4 ]] || {
-  printf 'Expected exactly four telemetry variables in zsh, got:\n%s\n' "$zsh_telemetry" >&2
+[[ "$(wc -l <<<"$zsh_telemetry" | tr -d ' ')" == 5 ]] || {
+  printf 'Expected exactly five telemetry variables in zsh, got:\n%s\n' "$zsh_telemetry" >&2
   exit 1
 }
 [[ "$zsh_telemetry" == "$fish_telemetry" ]] || {
@@ -218,6 +218,7 @@ fish_telemetry="$(grep -E "^[[:space:]]*set -gx ($TELEMETRY_RE) " <<<"$fish_rend
 grep -qx 'HOMEBREW_NO_ANALYTICS=1' <<<"$zsh_telemetry"
 grep -qx 'AZURE_CORE_COLLECT_TELEMETRY=false' <<<"$zsh_telemetry"
 grep -qx 'CHECKPOINT_DISABLE=1' <<<"$zsh_telemetry"
+grep -qx 'TILT_DISABLE_ANALYTICS=1' <<<"$zsh_telemetry"
 grep -qx 'DO_NOT_TRACK=1' <<<"$zsh_telemetry"
 
 # fzf and atuin both bind Ctrl-R and the later initialisation wins; atuin is the

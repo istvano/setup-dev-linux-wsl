@@ -173,8 +173,8 @@ Do not weaken these without explicit operator approval and a documented decision
   entries (ADR-028). Codex's stays strict.
 - No tool reports usage to its vendor where a verified opt-out exists (ADR-006).
   The shells carry exactly `HOMEBREW_NO_ANALYTICS=1`,
-  `AZURE_CORE_COLLECT_TELEMETRY=false`, `CHECKPOINT_DISABLE=1` and
-  `DO_NOT_TRACK=1`, identical in zsh and fish.
+  `AZURE_CORE_COLLECT_TELEMETRY=false`, `CHECKPOINT_DISABLE=1`,
+  `TILT_DISABLE_ANALYTICS=1` and `DO_NOT_TRACK=1`, identical in zsh and fish.
 - Interactive shells, host firewalls and password managers remain mutually
   exclusive choices.
 - Fail closed on ambiguous security state.
